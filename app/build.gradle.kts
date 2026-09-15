@@ -58,8 +58,10 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.material)
 
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.19.0")
-    onnxRuntime("com.microsoft.onnxruntime:onnxruntime-android:1.19.0@aar")
+    implementation(libs.onnxruntime.android)
+    onnxRuntime(libs.onnxruntime.android)
+
+    implementation(libs.play.services.location)
 
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.espresso.core)
