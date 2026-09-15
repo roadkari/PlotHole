@@ -78,6 +78,7 @@ dependencies {
 
     // Jetpack Compose (Cleaned up duplicates)
     implementation(platform(libs.compose.bom))
+    implementation(libs.androidx.runtime)
     implementation(libs.activity.compose)
     implementation(libs.compose.ui)
     implementation(libs.compose.material3)

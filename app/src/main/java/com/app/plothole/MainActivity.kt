@@ -73,6 +73,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private val zBuffer = FloatArray(50)
     private var bufferIndex = 0
     private var currentSpeedKmh = 0.0f
+    private var currentLat = 0.0
+    private var currentLng = 0.0
 
     // --- Reactive UI State ---
     // These variables act as the bridge between the hardware and the Jetpack Compose UI.
@@ -172,6 +174,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private val locationCallback = object : LocationCallback() {
         override fun onLocationResult(locationResult: LocationResult) {
             for (location in locationResult.locations) {
+                currentLat = location.latitude
+                currentLng = location.longitude
                 if (location.hasSpeed()) {
                     currentSpeedKmh = location.speed * 3.6f
                     speedState.floatValue = currentSpeedKmh // Update UI instantly
@@ -190,25 +194,26 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             bufferIndex++
 
             if (bufferIndex == 50) {
-                // 1. Run AI Prediction in C++
                 val predictedClass = predict(zBuffer, currentSpeedKmh)
-
-                // 2. Update UI
                 riClassState.intValue = predictedClass
 
-                // 3. Save to Room Database in the background
-                saveEventToDatabase(predictedClass, currentSpeedKmh)
+                // Only save if we have a valid GPS lock
+                if (currentLat != 0.0 && currentLng != 0.0) {
+                    // Call your custom native C++ engine!
+                    val h3HexId = getH3Hexagon(currentLat, currentLng, 14)
+                    saveEventToDatabase(predictedClass, currentSpeedKmh, h3HexId)
+                }
 
                 bufferIndex = 0
             }
         }
     }
 
-    private fun saveEventToDatabase(riClass: Int, speed: Float) {
+    private fun saveEventToDatabase(riClass: Int, speed: Float, hexId: String) {
         lifecycleScope.launch(Dispatchers.IO) {
             val event = RoadEvent(
                 timestamp = System.currentTimeMillis(),
-                h3HexagonId = "pending_h3_step_4", // We will implement H3 logic next
+                h3HexagonId = hexId,
                 speedKmh = speed,
                 riClass = riClass,
                 syncStatus = 0 // PENDING
@@ -237,6 +242,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     // --- C++ JNI ---
     external fun initModel(assetManager: AssetManager): Boolean
     external fun predict(features: FloatArray, speedKmh: Float): Int
+    external fun getH3Hexagon(lat: Double, lng: Double, res: Int): String
 
     companion object {
         init {

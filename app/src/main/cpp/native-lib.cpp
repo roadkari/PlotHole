@@ -1,3 +1,4 @@
+#include "h3api.h"
 #include <jni.h>
 #include <string>
 #include <vector>
@@ -10,6 +11,10 @@
 #include <android/log.h>
 #include "onnxruntime_cxx_api.h"
 
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
 #define LOG_TAG "PlotHole_Edge"
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
@@ -20,19 +25,19 @@ std::unique_ptr<Ort::Session> g_session;
 
 float calculateMean(const std::vector<float>& data) {
     float sum = std::accumulate(data.begin(), data.end(), 0.0f);
-    return sum / data.size();
+    return sum / static_cast<float>(data.size());
 }
 
 float calculateVariance(const std::vector<float>& data, float mean) {
     float var_sum = 0.0f;
     for (float x : data) var_sum += (x - mean) * (x - mean);
-    return var_sum / data.size();
+    return var_sum / static_cast<float>(data.size());
 }
 
 float calculateRMS(const std::vector<float>& data) {
     float sq_sum = 0.0f;
     for (float x : data) sq_sum += x * x;
-    return std::sqrt(sq_sum / data.size());
+    return std::sqrt(sq_sum / static_cast<float>(data.size()));
 }
 
 float calculateEntropy(const std::vector<float>& data) {
@@ -115,8 +120,10 @@ Java_com_app_plothole_MainActivity_predict(JNIEnv* env, jobject /* this */, jflo
                 Ort::RunOptions{nullptr}, input_names, &input_tensor, 1, output_names, 1);
 
         // 5. ArgMax Prediction
-        float* output_arr = output_tensors[0].GetTensorMutableData<float>();
-        int prediction = std::distance(output_arr, std::max_element(output_arr, output_arr + 4));
+        auto *output_arr = output_tensors[0].GetTensorMutableData<float>();
+        int prediction = static_cast<int>(std::distance(output_arr, std::max_element(output_arr,
+                                                                                     output_arr +
+                                                                                     4)));
 
         return (jint)prediction;
 
@@ -124,4 +131,21 @@ Java_com_app_plothole_MainActivity_predict(JNIEnv* env, jobject /* this */, jflo
         LOGE("ONNX Inference Exception: %s", e.what());
         return -1;
     }
+}
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_app_plothole_MainActivity_getH3Hexagon(JNIEnv *env, jobject /* this */, jdouble lat,
+                                                jdouble lng, jint res) {
+    LatLng ll;
+    ll.lat = lat * (M_PI / 180.0);
+    ll.lng = lng * (M_PI / 180.0);
+
+    H3Index index;
+    H3Error err = latLngToCell(&ll, res, &index);
+    if (err != E_SUCCESS) return env->NewStringUTF("INVALID_H3");
+
+    char hexStr[17];
+    H3Error strErr = h3ToString(index, hexStr, sizeof(hexStr));
+    if (strErr != E_SUCCESS) return env->NewStringUTF("INVALID_H3");
+
+    return env->NewStringUTF(hexStr);
 }
