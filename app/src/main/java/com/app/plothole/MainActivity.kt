@@ -1,253 +1,163 @@
 package com.app.plothole
 
 import android.Manifest
-import android.annotation.SuppressLint
+import android.content.Intent
+import android.content.IntentSender
 import android.content.pm.PackageManager
-import android.content.res.AssetManager
-import android.hardware.Sensor
-import android.hardware.SensorEvent
-import android.hardware.SensorEventListener
-import android.hardware.SensorManager
+import android.os.Build
 import android.os.Bundle
-import android.os.Looper
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.lifecycleScope
+import androidx.work.*
 import com.app.plothole.data.AppDatabase
-import com.app.plothole.data.RoadEvent
-import com.app.plothole.ui.theme.PlotHoleTheme
-import com.app.plothole.ui.theme.RoadModerate
-import com.app.plothole.ui.theme.RoadRough
-import com.app.plothole.ui.theme.RoadSevere
-import com.app.plothole.ui.theme.RoadSmooth
-import com.app.plothole.ui.theme.TextSecondary
-import com.google.android.gms.location.FusedLocationProviderClient
-import com.google.android.gms.location.LocationCallback
+import com.app.plothole.service.TelemetryService
+import com.app.plothole.service.TelemetryState
+import com.app.plothole.sync.SyncWorker
+import com.app.plothole.ui.theme.*
+import com.google.android.gms.common.api.ResolvableApiException
 import com.google.android.gms.location.LocationRequest
-import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.LocationSettingsRequest
 import com.google.android.gms.location.Priority
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import java.util.concurrent.TimeUnit
 
-class MainActivity : ComponentActivity(), SensorEventListener {
-
-    // --- Hardware & DB Variables ---
-    private lateinit var sensorManager: SensorManager
-    private var linearAccelSensor: Sensor? = null
-    private lateinit var fusedLocationClient: FusedLocationProviderClient
-    private lateinit var database: AppDatabase
-    private var isModelReady = false
-
-    // --- AI Buffers ---
-    private val zBuffer = FloatArray(50)
-    private var bufferIndex = 0
-    private var currentSpeedKmh = 0.0f
-    private var currentLat = 0.0
-    private var currentLng = 0.0
-
-    // --- Reactive UI State ---
-    // These variables act as the bridge between the hardware and the Jetpack Compose UI.
-    private var isTrackingState = mutableStateOf(false)
-    private var speedState = mutableFloatStateOf(0.0f)
-    private var riClassState = mutableIntStateOf(0)
-    private var pendingSyncsState = mutableIntStateOf(0)
+class MainActivity : ComponentActivity() {
 
     // --- Permissions Launcher ---
     private val requestPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { permissions ->
         if (permissions[Manifest.permission.ACCESS_FINE_LOCATION] == true) {
-            startTrackingHardware()
+            checkDeviceLocationSettingsAndStart()
+        } else {
+            Toast.makeText(this, "Location permission is required.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private val resolutionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == RESULT_OK) {
+            startTelemetryService()
+        } else {
+            Toast.makeText(this, "GPS must be enabled for tracking.", Toast.LENGTH_SHORT).show()
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // 1. Initialize DB and Model
-        database = AppDatabase.getDatabase(this)
-        isModelReady = initModel(assets)
-        updatePendingSyncCount()
+        scheduleDeltaSync()
+        val database = AppDatabase.getDatabase(this)
 
-        // 2. Initialize Hardware Managers
-        sensorManager = getSystemService(SENSOR_SERVICE) as SensorManager
-        linearAccelSensor = sensorManager.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
-        fusedLocationClient = LocationServices.getFusedLocationProviderClient(this)
-
-        // 3. Render the UI
         setContent {
             PlotHoleTheme {
+                // 1. Observe the background Foreground Service state!
+                val isTracking by TelemetryState.isTracking.collectAsState()
+                val hasGpsLock by TelemetryState.hasGpsLock.collectAsState()
+                val speed by TelemetryState.speedKmh.collectAsState()
+                val riClass by TelemetryState.riClass.collectAsState()
+
+                // 2. Observe the SQLite pending rows reactively
+                val pendingSyncs by database.roadEventDao().getPendingCountFlow().collectAsState(initial = 0)
+
                 FleetDashboard(
-                    isTracking = isTrackingState.value,
-                    speed = speedState.floatValue,
-                    riClass = riClassState.intValue,
-                    pendingSyncs = pendingSyncsState.intValue,
-                    onToggleTracking = { toggleTracking() }
+                    isTracking = isTracking,
+                    hasGpsLock = hasGpsLock,
+                    speed = speed,
+                    riClass = riClass,
+                    pendingSyncs = pendingSyncs,
+                    onToggleTracking = {
+                        if (isTracking) stopTelemetryService() else checkPermissionsAndStart()
+                    }
                 )
             }
         }
     }
 
-    // --- TRACKING LOGIC ---
-
-    private fun toggleTracking() {
-        if (isTrackingState.value) {
-            stopTrackingHardware()
-        } else {
-            checkPermissionsAndStart()
-        }
-    }
+    // --- PERMISSIONS & HARDWARE ROUTING ---
 
     private fun checkPermissionsAndStart() {
-        if (ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.ACCESS_FINE_LOCATION
-            ) == PackageManager.PERMISSION_GRANTED
-        ) {
-            startTrackingHardware()
-        } else {
-            requestPermissionLauncher.launch(
-                arrayOf(
-                    Manifest.permission.ACCESS_FINE_LOCATION,
-                    Manifest.permission.ACCESS_COARSE_LOCATION
-                )
-            )
-        }
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun startTrackingHardware() {
-        isTrackingState.value = true
-
-        // Start GPS
-        val locationRequest = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1000).build()
-        fusedLocationClient.requestLocationUpdates(
-            locationRequest,
-            locationCallback,
-            Looper.getMainLooper()
+        // Request Location + Android 13 Notification permissions
+        val permissions = mutableListOf(
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_COARSE_LOCATION
         )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            permissions.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
 
-        // Start Sensor
-        linearAccelSensor?.let {
-            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_FASTEST)
+        val allGranted = permissions.all {
+            ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
+        }
+
+        if (allGranted) {
+            checkDeviceLocationSettingsAndStart()
+        } else {
+            requestPermissionLauncher.launch(permissions.toTypedArray())
         }
     }
 
-    private fun stopTrackingHardware() {
-        isTrackingState.value = false
-        speedState.floatValue = 0.0f
-        fusedLocationClient.removeLocationUpdates(locationCallback)
-        sensorManager.unregisterListener(this)
-    }
+    private fun checkDeviceLocationSettingsAndStart() {
+        val locationRequest = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1000).build()
+        val builder = LocationSettingsRequest.Builder().addLocationRequest(locationRequest)
+        val client = LocationServices.getSettingsClient(this)
 
-    private val locationCallback = object : LocationCallback() {
-        override fun onLocationResult(locationResult: LocationResult) {
-            for (location in locationResult.locations) {
-                currentLat = location.latitude
-                currentLng = location.longitude
-                if (location.hasSpeed()) {
-                    currentSpeedKmh = location.speed * 3.6f
-                    speedState.floatValue = currentSpeedKmh // Update UI instantly
+        client.checkLocationSettings(builder.build())
+            .addOnSuccessListener { startTelemetryService() }
+            .addOnFailureListener { exception ->
+                if (exception is ResolvableApiException) {
+                    try {
+                        val intentSenderRequest = IntentSenderRequest.Builder(exception.resolution).build()
+                        resolutionLauncher.launch(intentSenderRequest)
+                    } catch (_: IntentSender.SendIntentException) {}
                 }
             }
-        }
     }
 
-    // --- AI & DATABASE PIPELINE ---
+    // --- FOREGROUND SERVICE CONTROLLERS ---
 
-    override fun onSensorChanged(event: SensorEvent?) {
-        if (!isModelReady || !isTrackingState.value || event == null) return
-
-        if (event.sensor.type == Sensor.TYPE_LINEAR_ACCELERATION) {
-            zBuffer[bufferIndex] = event.values[2]
-            bufferIndex++
-
-            if (bufferIndex == 50) {
-                val predictedClass = predict(zBuffer, currentSpeedKmh)
-                riClassState.intValue = predictedClass
-
-                // Only save if we have a valid GPS lock
-                if (currentLat != 0.0 && currentLng != 0.0) {
-                    // Call your custom native C++ engine!
-                    val h3HexId = getH3Hexagon(currentLat, currentLng, 14)
-                    saveEventToDatabase(predictedClass, currentSpeedKmh, h3HexId)
-                }
-
-                bufferIndex = 0
-            }
-        }
+    private fun startTelemetryService() {
+        val intent = Intent(this, TelemetryService::class.java)
+        startForegroundService(intent)
     }
 
-    private fun saveEventToDatabase(riClass: Int, speed: Float, hexId: String) {
-        lifecycleScope.launch(Dispatchers.IO) {
-            val event = RoadEvent(
-                timestamp = System.currentTimeMillis(),
-                h3HexagonId = hexId,
-                speedKmh = speed,
-                riClass = riClass,
-                syncStatus = 0 // PENDING
-            )
-            database.roadEventDao().insertEvent(event)
-            updatePendingSyncCount()
+    private fun stopTelemetryService() {
+        val intent = Intent(this, TelemetryService::class.java).apply {
+            action = "STOP_SERVICE"
         }
+        startService(intent) // Triggers onStartCommand with the STOP_SERVICE action
+        triggerImmediateSync()
     }
 
-    private fun updatePendingSyncCount() {
-        lifecycleScope.launch(Dispatchers.IO) {
-            val count = database.roadEventDao().getPendingEvents().size
-            withContext(Dispatchers.Main) {
-                pendingSyncsState.intValue = count
-            }
-        }
+    // --- WORKMANAGER DELTA SYNC ---
+
+    private fun scheduleDeltaSync() {
+        val constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+        val periodicSyncRequest = PeriodicWorkRequestBuilder<SyncWorker>(15, TimeUnit.MINUTES)
+            .setConstraints(constraints).build()
+        WorkManager.getInstance(this).enqueueUniquePeriodicWork(
+            "PlotHolePeriodicSync", ExistingPeriodicWorkPolicy.KEEP, periodicSyncRequest
+        )
     }
 
-    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
-
-    override fun onPause() {
-        super.onPause()
-        if (isTrackingState.value) stopTrackingHardware()
-    }
-
-    // --- C++ JNI ---
-    external fun initModel(assetManager: AssetManager): Boolean
-    external fun predict(features: FloatArray, speedKmh: Float): Int
-    external fun getH3Hexagon(lat: Double, lng: Double, res: Int): String
-
-    companion object {
-        init {
-            System.loadLibrary("plothole")
-        }
+    private fun triggerImmediateSync() {
+        val constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+        val oneTimeSyncRequest = OneTimeWorkRequestBuilder<SyncWorker>()
+            .setConstraints(constraints).build()
+        WorkManager.getInstance(this).enqueue(oneTimeSyncRequest)
     }
 }
 
@@ -256,6 +166,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 @Composable
 fun FleetDashboard(
     isTracking: Boolean,
+    hasGpsLock: Boolean,
     speed: Float,
     riClass: Int,
     pendingSyncs: Int,
@@ -288,34 +199,25 @@ fun FleetDashboard(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // TOP BAR
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                StatusIndicator(label = "GPS", active = isTracking)
+                StatusIndicator(label = "GPS", active = hasGpsLock)
                 StatusIndicator(label = "SYNC PENDING: $pendingSyncs", active = pendingSyncs == 0)
             }
 
-            // MIDDLE: SPEEDOMETER
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     text = "%.1f".format(speed),
                     style = MaterialTheme.typography.displayLarge,
                     color = MaterialTheme.colorScheme.onBackground
                 )
-                Text(
-                    text = "km/h",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = TextSecondary
-                )
+                Text("km/h", style = MaterialTheme.typography.titleLarge, color = TextSecondary)
             }
 
-            // MIDDLE-LOWER: ROAD STATE
             Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(140.dp),
+                modifier = Modifier.fillMaxWidth().height(140.dp),
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = riColor.copy(alpha = 0.15f))
             ) {
@@ -324,33 +226,26 @@ fun FleetDashboard(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
-                    Text(
-                        text = "CURRENT ROAD STATE",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = TextSecondary
-                    )
+                    Text("CURRENT ROAD STATE", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
                     Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = riText,
-                        style = MaterialTheme.typography.headlineLarge,
-                        color = riColor
-                    )
+                    Text(riText, style = MaterialTheme.typography.headlineLarge, color = riColor)
                 }
             }
 
-            // BOTTOM: ACTION BUTTON
             Button(
                 onClick = onToggleTracking,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(72.dp),
+                modifier = Modifier.fillMaxWidth().height(72.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = if (isTracking) RoadSevere else MaterialTheme.colorScheme.primary
                 ),
                 shape = RoundedCornerShape(12.dp)
             ) {
                 Text(
-                    text = if (isTracking) "STOP TRACKING" else "START TRACKING",
+                    text = when {
+                        !isTracking -> "START TRACKING"
+                        isTracking && !hasGpsLock -> "ACQUIRING GPS..."
+                        else -> "STOP TRACKING"
+                    },
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onPrimary
                 )

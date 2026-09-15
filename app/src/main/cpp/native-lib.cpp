@@ -56,7 +56,7 @@ float calculateEntropy(const std::vector<float>& data) {
 // --- JNI Bridge ---
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_com_app_plothole_MainActivity_initModel(JNIEnv* env, jobject /* this */, jobject assetManager) {
+Java_com_app_plothole_engine_AiEngine_initModel(JNIEnv* env, jobject /* this */, jobject assetManager) {
     if (g_session) return JNI_TRUE;
 
     AAssetManager* mgr = AAssetManager_fromJava(env, assetManager);
@@ -83,7 +83,7 @@ Java_com_app_plothole_MainActivity_initModel(JNIEnv* env, jobject /* this */, jo
 }
 
 extern "C" JNIEXPORT jint JNICALL
-Java_com_app_plothole_MainActivity_predict(JNIEnv* env, jobject /* this */, jfloatArray raw_vibration, jfloat current_speed_kmh) {
+Java_com_app_plothole_engine_AiEngine_predict(JNIEnv* env, jobject /* this */, jfloatArray raw_vibration, jfloat current_speed_kmh) {
     if (!g_session) return -1;
 
     // 1. Get the 50 raw Z-axis samples from Kotlin
@@ -133,7 +133,7 @@ Java_com_app_plothole_MainActivity_predict(JNIEnv* env, jobject /* this */, jflo
     }
 }
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_app_plothole_MainActivity_getH3Hexagon(JNIEnv *env, jobject /* this */, jdouble lat,
+Java_com_app_plothole_engine_AiEngine_getH3Hexagon(JNIEnv *env, jobject /* this */, jdouble lat,
                                                 jdouble lng, jint res) {
     LatLng ll;
     ll.lat = lat * (M_PI / 180.0);

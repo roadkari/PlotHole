@@ -82,6 +82,9 @@ dependencies {
     implementation(libs.activity.compose)
     implementation(libs.compose.ui)
     implementation(libs.compose.material3)
+
+    // WorkManager for background delta sync
+    implementation(libs.androidx.work.runtime.ktx)
 }
 
 // Added description to fix the Gradle task warning
