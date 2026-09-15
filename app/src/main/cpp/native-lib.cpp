@@ -3,6 +3,8 @@
 #include <vector>
 #include <algorithm>
 #include <memory>
+#include <cmath>
+#include <numeric>
 #include <android/asset_manager.h>
 #include <android/asset_manager_jni.h>
 #include <android/log.h>
@@ -11,26 +13,50 @@
 #define LOG_TAG "PlotHole_Edge"
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
-// Global pointers to keep the ONNX context alive in memory
 std::unique_ptr<Ort::Env> g_ortEnv;
 std::unique_ptr<Ort::Session> g_session;
 
+// --- Signal Processing Helpers ---
+
+float calculateMean(const std::vector<float>& data) {
+    float sum = std::accumulate(data.begin(), data.end(), 0.0f);
+    return sum / data.size();
+}
+
+float calculateVariance(const std::vector<float>& data, float mean) {
+    float var_sum = 0.0f;
+    for (float x : data) var_sum += (x - mean) * (x - mean);
+    return var_sum / data.size();
+}
+
+float calculateRMS(const std::vector<float>& data) {
+    float sq_sum = 0.0f;
+    for (float x : data) sq_sum += x * x;
+    return std::sqrt(sq_sum / data.size());
+}
+
+float calculateEntropy(const std::vector<float>& data) {
+    float energy_sum = 0.0f;
+    for (float x : data) energy_sum += x * x;
+    if (energy_sum == 0.0f) return 0.0f;
+
+    float entropy = 0.0f;
+    for (float x : data) {
+        float p = (x * x) / energy_sum;
+        if (p > 0) entropy -= p * std::log(p);
+    }
+    return entropy;
+}
+
+// --- JNI Bridge ---
+
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_app_plothole_MainActivity_initModel(JNIEnv* env, jobject /* this */, jobject assetManager) {
-    // Prevent double-initialization
     if (g_session) return JNI_TRUE;
 
     AAssetManager* mgr = AAssetManager_fromJava(env, assetManager);
-    if (!mgr) {
-        LOGE("Failed to get AAssetManager");
-        return JNI_FALSE;
-    }
-
     AAsset* asset = AAssetManager_open(mgr, "PaveNet_Edge_Model.onnx", AASSET_MODE_BUFFER);
-    if (!asset) {
-        LOGE("Failed to open PaveNet_Edge_Model.onnx");
-        return JNI_FALSE;
-    }
+    if (!asset) return JNI_FALSE;
 
     off_t length = AAsset_getLength(asset);
     std::vector<char> modelData(length);
@@ -40,41 +66,39 @@ Java_com_app_plothole_MainActivity_initModel(JNIEnv* env, jobject /* this */, jo
     try {
         g_ortEnv = std::make_unique<Ort::Env>(ORT_LOGGING_LEVEL_WARNING, "PlotHole_Env");
         Ort::SessionOptions sessionOptions;
-
-        // Edge optimizations
         sessionOptions.SetIntraOpNumThreads(1);
         sessionOptions.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
 
         g_session = std::make_unique<Ort::Session>(*g_ortEnv, modelData.data(), length, sessionOptions);
         return JNI_TRUE;
-
     } catch (const Ort::Exception& e) {
-        LOGE("ONNX Exception during init: %s", e.what());
+        LOGE("ONNX Exception: %s", e.what());
         return JNI_FALSE;
     }
 }
 
 extern "C" JNIEXPORT jint JNICALL
-Java_com_app_plothole_MainActivity_predict(JNIEnv* env, jobject /* this */, jfloatArray features) {
-    if (!g_session) {
-        LOGE("Error: Model not initialized!");
-        return -1;
-    }
+Java_com_app_plothole_MainActivity_predict(JNIEnv* env, jobject /* this */, jfloatArray raw_vibration, jfloat current_speed_kmh) {
+    if (!g_session) return -1;
 
-    // 1. Unpack the Kotlin FloatArray into a standard C++ Vector
-    jsize length = env->GetArrayLength(features);
-    if (length != 3) {
-        LOGE("Expected 3 features, got %d", length);
-        return -1;
-    }
+    // 1. Get the 50 raw Z-axis samples from Kotlin
+    jsize length = env->GetArrayLength(raw_vibration);
+    if (length != 50) return -1;
 
-    jfloat* feature_ptr = env->GetFloatArrayElements(features, nullptr);
-    std::vector<float> input_values(feature_ptr, feature_ptr + length);
-    // Release with JNI_ABORT because we don't need to copy changes back to Kotlin
-    env->ReleaseFloatArrayElements(features, feature_ptr, JNI_ABORT);
+    jfloat* raw_ptr = env->GetFloatArrayElements(raw_vibration, nullptr);
+    std::vector<float> z_data(raw_ptr, raw_ptr + length);
+    env->ReleaseFloatArrayElements(raw_vibration, raw_ptr, JNI_ABORT);
 
-    // 2. Bind the data to an ONNX Tensor
+    // 2. Feature Extraction (Convert 50 raw samples into 3 statistical features)
+    float mean = calculateMean(z_data);
+    float norm_variance = calculateVariance(z_data, mean);
+    float norm_rms = calculateRMS(z_data);
+    float entropy = calculateEntropy(z_data);
+
+    // 3. Package the 3 features into the tensor shape [1, 3]
+    std::vector<float> input_values = {norm_rms, norm_variance, entropy};
     std::vector<int64_t> input_shape = {1, 3};
+
     Ort::MemoryInfo memory_info = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
     Ort::Value input_tensor = Ort::Value::CreateTensor<float>(
             memory_info, input_values.data(), input_values.size(), input_shape.data(), input_shape.size());
@@ -82,23 +106,22 @@ Java_com_app_plothole_MainActivity_predict(JNIEnv* env, jobject /* this */, jflo
     Ort::AllocatorWithDefaultOptions allocator;
     auto input_name_ptr = g_session->GetInputNameAllocated(0, allocator);
     auto output_name_ptr = g_session->GetOutputNameAllocated(0, allocator);
-
     const char* input_names[] = {input_name_ptr.get()};
     const char* output_names[] = {output_name_ptr.get()};
 
     try {
-        // 3. Execute real-time inference
+        // 4. Execute Inference
         std::vector<Ort::Value> output_tensors = g_session->Run(
                 Ort::RunOptions{nullptr}, input_names, &input_tensor, 1, output_names, 1);
 
-        // 4. ArgMax to find the class with the highest probability
+        // 5. ArgMax Prediction
         float* output_arr = output_tensors[0].GetTensorMutableData<float>();
         int prediction = std::distance(output_arr, std::max_element(output_arr, output_arr + 4));
 
         return (jint)prediction;
 
     } catch (const Ort::Exception& e) {
-        LOGE("ONNX Exception during inference: %s", e.what());
+        LOGE("ONNX Inference Exception: %s", e.what());
         return -1;
     }
 }
