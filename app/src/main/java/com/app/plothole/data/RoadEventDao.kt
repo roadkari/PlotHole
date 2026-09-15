@@ -1,0 +1,24 @@
+package com.app.plothole.data
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.Query
+import androidx.room.Update
+
+@Dao
+interface RoadEventDao {
+    @Insert
+    suspend fun insertEvent(event: RoadEvent)
+
+    // For the Delta Sync WorkManager to grab pending data
+    @Query("SELECT * FROM road_events WHERE syncStatus = 0")
+    suspend fun getPendingEvents(): List<RoadEvent>
+
+    // For updating status after a successful sync
+    @Update
+    suspend fun updateEvents(events: List<RoadEvent>)
+
+    // Optional: Keep the DB lean by deleting old synced events
+    @Query("DELETE FROM road_events WHERE syncStatus = 1")
+    suspend fun deleteSyncedEvents()
+}
