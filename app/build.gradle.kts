@@ -1,6 +1,7 @@
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.ksp)
+    alias(libs.plugins.compose.compiler)
 }
 
 val onnxRuntime = configurations.create("onnxRuntime")
@@ -24,7 +25,9 @@ android {
         externalNativeBuild {
             cmake {
                 cppFlags += "-std=c++17"
-                arguments += "-DONNX_DIR=${layout.buildDirectory.dir("onnx").get().asFile.absolutePath}"
+                arguments += "-DONNX_DIR=${
+                    layout.buildDirectory.dir("onnx").get().asFile.absolutePath
+                }"
             }
         }
     }
@@ -49,7 +52,7 @@ android {
         }
     }
     buildFeatures {
-        viewBinding = true
+        compose = true
     }
 }
 
@@ -72,9 +75,17 @@ dependencies {
     implementation(libs.room.runtime)
     implementation(libs.room.ktx)
     ksp(libs.room.compiler)
+
+    // Jetpack Compose (Cleaned up duplicates)
+    implementation(platform(libs.compose.bom))
+    implementation(libs.activity.compose)
+    implementation(libs.compose.ui)
+    implementation(libs.compose.material3)
 }
 
+// Added description to fix the Gradle task warning
 val extractOnnx = tasks.register<Sync>("extractOnnx") {
+    description = "Extracts the ONNX runtime library for C++ linkage"
     dependsOn(onnxRuntime)
     from(onnxRuntime.map { zipTree(it) })
     into(layout.buildDirectory.dir("onnx").get().asFile)

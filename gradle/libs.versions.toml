@@ -1,4 +1,5 @@
 [versions]
+activityCompose = "1.13.0"
 agp = "9.4.0"
 coreKtx = "1.19.0"
 junit = "4.13.2"
@@ -9,8 +10,10 @@ material = "1.14.0"
 constraintlayout = "2.2.2"
 onnxruntimeAndroid = "1.29.0"
 playServicesLocation = "21.4.0"
-ksp = "2.2.10-2.0.2"
+ksp = "2.3.10"
 room = "2.8.5"
+composeBom = "2026.09.00"
+kotlin = "2.4.20"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -25,7 +28,12 @@ play-services-location = { module = "com.google.android.gms:play-services-locati
 room-runtime = { group = "androidx.room", name = "room-runtime", version.ref = "room" }
 room-ktx = { group = "androidx.room", name = "room-ktx", version.ref = "room" }
 room-compiler = { group = "androidx.room", name = "room-compiler", version.ref = "room" }
+compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
+compose-ui = { group = "androidx.compose.ui", name = "ui" }
+compose-material3 = { group = "androidx.compose.material3", name = "material3" }
+activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activityCompose" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
+compose-compiler = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
