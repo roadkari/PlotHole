@@ -14,11 +14,24 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
-        // Pass the AssetManager to C++ to load the .onnx file
-        binding.sampleText.text = loadAndRunModel(assets)
+        // 1. Boot up the model once
+        val isModelLoaded = initModel(assets)
+
+        if (isModelLoaded) {
+            // 2. Create a dummy FloatArray simulating our 3 features
+            val dummyFeatures = floatArrayOf(0.5f, 1.2f, 0.8f)
+
+            // 3. Fire the fast inference loop
+            val predictedClass = predict(dummyFeatures)
+            binding.sampleText.text = "Stateful Inference RI Class: $predictedClass"
+        } else {
+            binding.sampleText.text = "Error: Failed to load model."
+        }
     }
 
-    external fun loadAndRunModel(assetManager: AssetManager): String
+    // New split JNI signatures
+    external fun initModel(assetManager: AssetManager): Boolean
+    external fun predict(features: FloatArray): Int
 
     companion object {
         init {

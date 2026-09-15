@@ -1,7 +1,8 @@
-#include <algorithm>
 #include <jni.h>
 #include <string>
 #include <vector>
+#include <algorithm>
+#include <memory>
 #include <android/asset_manager.h>
 #include <android/asset_manager_jni.h>
 #include <android/log.h>
@@ -10,24 +11,25 @@
 #define LOG_TAG "PlotHole_Edge"
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
-extern "C" JNIEXPORT jstring JNICALL
-Java_com_app_plothole_MainActivity_loadAndRunModel(
-        JNIEnv* env,
-        jobject /* this */,
-        jobject assetManager) {
+// Global pointers to keep the ONNX context alive in memory
+std::unique_ptr<Ort::Env> g_ortEnv;
+std::unique_ptr<Ort::Session> g_session;
 
-    // 1. Initialize the AAssetManager
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_app_plothole_MainActivity_initModel(JNIEnv* env, jobject /* this */, jobject assetManager) {
+    // Prevent double-initialization
+    if (g_session) return JNI_TRUE;
+
     AAssetManager* mgr = AAssetManager_fromJava(env, assetManager);
     if (!mgr) {
         LOGE("Failed to get AAssetManager");
-        return env->NewStringUTF("Error: AssetManager failed");
+        return JNI_FALSE;
     }
 
-    // 2. Open and read the model
     AAsset* asset = AAssetManager_open(mgr, "PaveNet_Edge_Model.onnx", AASSET_MODE_BUFFER);
     if (!asset) {
         LOGE("Failed to open PaveNet_Edge_Model.onnx");
-        return env->NewStringUTF("Error: Model file not found in assets");
+        return JNI_FALSE;
     }
 
     off_t length = AAsset_getLength(asset);
@@ -36,63 +38,67 @@ Java_com_app_plothole_MainActivity_loadAndRunModel(
     AAsset_close(asset);
 
     try {
-        // 3. Initialize Environment and Session
-        Ort::Env ortEnv(ORT_LOGGING_LEVEL_WARNING, "PlotHole_Env");
+        g_ortEnv = std::make_unique<Ort::Env>(ORT_LOGGING_LEVEL_WARNING, "PlotHole_Env");
         Ort::SessionOptions sessionOptions;
+
+        // Edge optimizations
         sessionOptions.SetIntraOpNumThreads(1);
         sessionOptions.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
 
-        Ort::Session session(ortEnv, modelData.data(), length, sessionOptions);
-
-        // ---------------------------------------------------------
-        // INFERENCE LOGIC BEGINS HERE
-        // ---------------------------------------------------------
-
-        // 4. Create dummy input data: [norm_rms, norm_variance, entropy]
-        std::vector<float> input_values = {0.5f, 1.2f, 0.8f};
-        std::vector<int64_t> input_shape = {1, 3}; // 1 row, 3 columns
-
-        // 5. Create ONNX Tensor bound to our C++ vector
-        Ort::MemoryInfo memory_info = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-        Ort::Value input_tensor = Ort::Value::CreateTensor<float>(
-                memory_info,
-                input_values.data(),
-                input_values.size(),
-                input_shape.data(),
-                input_shape.size());
-
-        // 6. Dynamically get input and output layer names from the model
-        Ort::AllocatorWithDefaultOptions allocator;
-        auto input_name_ptr = session.GetInputNameAllocated(0, allocator);
-        auto output_name_ptr = session.GetOutputNameAllocated(0, allocator);
-
-        const char* input_names[] = {input_name_ptr.get()};
-        const char* output_names[] = {output_name_ptr.get()};
-
-        // 7. Run the model!
-        std::vector<Ort::Value> output_tensors = session.Run(
-                Ort::RunOptions{nullptr},
-                input_names,
-                &input_tensor,
-                1,
-                output_names,
-                1);
-
-        // 8. Extract the output tensor as Floats (Probabilities/Logits for 4 classes)
-        float* output_arr = output_tensors[0].GetTensorMutableData<float>();
-
-        // Perform an ArgMax to find the index of the highest probability
-        // output_arr + 4 because we have 4 RI classes (0, 1, 2, 3)
-        int prediction = std::distance(output_arr, std::max_element(output_arr, output_arr + 4));
-
-        // 9. Format the result for the Android UI
-        std::string result_msg = "Success! Predicted RI Class: " + std::to_string(prediction);
-        return env->NewStringUTF(result_msg.c_str());
+        g_session = std::make_unique<Ort::Session>(*g_ortEnv, modelData.data(), length, sessionOptions);
+        return JNI_TRUE;
 
     } catch (const Ort::Exception& e) {
-        LOGE("ONNX Exception: %s", e.what());
-        return env->NewStringUTF(e.what());
+        LOGE("ONNX Exception during init: %s", e.what());
+        return JNI_FALSE;
     }
 }
 
-// TODO: break the single function into a persistent C++ class (initModel() and predict()) when wiring up the real sensor data.
+extern "C" JNIEXPORT jint JNICALL
+Java_com_app_plothole_MainActivity_predict(JNIEnv* env, jobject /* this */, jfloatArray features) {
+    if (!g_session) {
+        LOGE("Error: Model not initialized!");
+        return -1;
+    }
+
+    // 1. Unpack the Kotlin FloatArray into a standard C++ Vector
+    jsize length = env->GetArrayLength(features);
+    if (length != 3) {
+        LOGE("Expected 3 features, got %d", length);
+        return -1;
+    }
+
+    jfloat* feature_ptr = env->GetFloatArrayElements(features, nullptr);
+    std::vector<float> input_values(feature_ptr, feature_ptr + length);
+    // Release with JNI_ABORT because we don't need to copy changes back to Kotlin
+    env->ReleaseFloatArrayElements(features, feature_ptr, JNI_ABORT);
+
+    // 2. Bind the data to an ONNX Tensor
+    std::vector<int64_t> input_shape = {1, 3};
+    Ort::MemoryInfo memory_info = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+    Ort::Value input_tensor = Ort::Value::CreateTensor<float>(
+            memory_info, input_values.data(), input_values.size(), input_shape.data(), input_shape.size());
+
+    Ort::AllocatorWithDefaultOptions allocator;
+    auto input_name_ptr = g_session->GetInputNameAllocated(0, allocator);
+    auto output_name_ptr = g_session->GetOutputNameAllocated(0, allocator);
+
+    const char* input_names[] = {input_name_ptr.get()};
+    const char* output_names[] = {output_name_ptr.get()};
+
+    try {
+        // 3. Execute real-time inference
+        std::vector<Ort::Value> output_tensors = g_session->Run(
+                Ort::RunOptions{nullptr}, input_names, &input_tensor, 1, output_names, 1);
+
+        // 4. ArgMax to find the class with the highest probability
+        float* output_arr = output_tensors[0].GetTensorMutableData<float>();
+        int prediction = std::distance(output_arr, std::max_element(output_arr, output_arr + 4));
+
+        return (jint)prediction;
+
+    } catch (const Ort::Exception& e) {
+        LOGE("ONNX Exception during inference: %s", e.what());
+        return -1;
+    }
+}
