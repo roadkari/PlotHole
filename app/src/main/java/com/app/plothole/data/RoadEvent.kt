@@ -10,5 +10,6 @@ data class RoadEvent(
     val h3HexagonId: String, // We'll populate this in Step 4
     val speedKmh: Float,
     val riClass: Int,
-    val syncStatus: Int = 0 // 0 = PENDING, 1 = SYNCED
+    val syncStatus: Int = 0, // 0 = PENDING, 1 = SYNCED
+    val deviceId: String
 )

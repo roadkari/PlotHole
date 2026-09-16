@@ -5,9 +5,9 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 
-@Database(entities = [RoadEvent::class], version = 1, exportSchema = false)
+@Database(entities = [RoadEvent::class], version = 2, exportSchema = false)
 abstract class AppDatabase : RoomDatabase() {
-    
+
     abstract fun roadEventDao(): RoadEventDao
 
     companion object {
@@ -20,7 +20,8 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "plothole_database"
-                ).build()
+                ).fallbackToDestructiveMigration(true)
+                    .build()
                 INSTANCE = instance
                 instance
             }

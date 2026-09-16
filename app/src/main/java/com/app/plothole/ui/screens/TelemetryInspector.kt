@@ -124,6 +124,11 @@ fun EventCard(event: RoadEvent) {
                     color = TextSecondary
                 )
                 Text(
+                    text = "Device: ${event.deviceId}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+                Text(
                     text = "H3: ${event.h3HexagonId}",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold

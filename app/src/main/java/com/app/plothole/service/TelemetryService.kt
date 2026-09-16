@@ -17,6 +17,7 @@ import androidx.core.app.NotificationCompat
 import com.app.plothole.data.AppDatabase
 import com.app.plothole.data.RoadEvent
 import com.app.plothole.engine.AiEngine
+import com.app.plothole.utils.DeviceConfig
 import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
@@ -47,6 +48,8 @@ class TelemetryService : Service(), SensorEventListener {
 
     private val CHANNEL_ID = "TelemetryChannel"
 
+    private lateinit var deviceId: String
+
     override fun onCreate() {
         super.onCreate()
         database = AppDatabase.getDatabase(this)
@@ -55,6 +58,7 @@ class TelemetryService : Service(), SensorEventListener {
         sensorManager = getSystemService(SENSOR_SERVICE) as SensorManager
         linearAccelSensor = sensorManager.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
         fusedLocationClient = LocationServices.getFusedLocationProviderClient(this)
+        deviceId = DeviceConfig.getDeviceId(this)
         
         createNotificationChannel()
     }
@@ -125,7 +129,8 @@ class TelemetryService : Service(), SensorEventListener {
                 h3HexagonId = hexId,
                 speedKmh = speed,
                 riClass = riClass,
-                syncStatus = 0
+                syncStatus = 0,
+                deviceId = deviceId
             )
             database.roadEventDao().insertEvent(event)
         }

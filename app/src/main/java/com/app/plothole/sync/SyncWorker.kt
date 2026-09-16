@@ -32,6 +32,7 @@ class SyncWorker(
         for (event in pendingEvents) {
             val item = JSONObject().apply {
                 put("id", event.id)
+                put("deviceId", event.deviceId)
                 put("timestamp", event.timestamp)
                 put("h3HexagonId", event.h3HexagonId)
                 put("speedKmh", event.speedKmh)
