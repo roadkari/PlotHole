@@ -12,20 +12,52 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import androidx.work.*
+import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
 import com.app.plothole.data.AppDatabase
 import com.app.plothole.service.TelemetryService
 import com.app.plothole.service.TelemetryState
 import com.app.plothole.sync.SyncWorker
-import com.app.plothole.ui.theme.*
+import com.app.plothole.ui.theme.PlotHoleTheme
+import com.app.plothole.ui.theme.RoadModerate
+import com.app.plothole.ui.theme.RoadRough
+import com.app.plothole.ui.theme.RoadSevere
+import com.app.plothole.ui.theme.RoadSmooth
+import com.app.plothole.ui.theme.TextSecondary
 import com.google.android.gms.common.api.ResolvableApiException
 import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationServices
@@ -72,17 +104,29 @@ class MainActivity : ComponentActivity() {
 
                 // 2. Observe the SQLite pending rows reactively
                 val pendingSyncs by database.roadEventDao().getPendingCountFlow().collectAsState(initial = 0)
+                val recentEvents by database.roadEventDao().getRecentEventsFlow()
+                    .collectAsState(initial = emptyList())
+                var showInspector by remember { mutableStateOf(false) } // Controls which screen to show
 
-                FleetDashboard(
-                    isTracking = isTracking,
-                    hasGpsLock = hasGpsLock,
-                    speed = speed,
-                    riClass = riClass,
-                    pendingSyncs = pendingSyncs,
-                    onToggleTracking = {
-                        if (isTracking) stopTelemetryService() else checkPermissionsAndStart()
-                    }
-                )
+                // 3. THE MISSING SWITCH LOGIC
+                if (showInspector) {
+                    com.app.plothole.ui.screens.TelemetryInspector(
+                        events = recentEvents,
+                        onClose = { showInspector = false }
+                    )
+                } else {
+                    FleetDashboard(
+                        isTracking = isTracking,
+                        hasGpsLock = hasGpsLock,
+                        speed = speed,
+                        riClass = riClass,
+                        pendingSyncs = pendingSyncs,
+                        onToggleTracking = {
+                            if (isTracking) stopTelemetryService() else checkPermissionsAndStart()
+                        },
+                        onOpenInspector = { showInspector = true }
+                    )
+                }
             }
         }
     }
@@ -170,7 +214,8 @@ fun FleetDashboard(
     speed: Float,
     riClass: Int,
     pendingSyncs: Int,
-    onToggleTracking: () -> Unit
+    onToggleTracking: () -> Unit,
+    onOpenInspector: () -> Unit
 ) {
     val riColor = when (riClass) {
         0 -> RoadSmooth
@@ -201,10 +246,15 @@ fun FleetDashboard(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 StatusIndicator(label = "GPS", active = hasGpsLock)
                 StatusIndicator(label = "SYNC PENDING: $pendingSyncs", active = pendingSyncs == 0)
+
+                TextButton(onClick = onOpenInspector) {
+                    Text("DATA", style = MaterialTheme.typography.labelLarge)
+                }
             }
 
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -217,7 +267,9 @@ fun FleetDashboard(
             }
 
             Card(
-                modifier = Modifier.fillMaxWidth().height(140.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(140.dp),
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = riColor.copy(alpha = 0.15f))
             ) {
@@ -234,7 +286,9 @@ fun FleetDashboard(
 
             Button(
                 onClick = onToggleTracking,
-                modifier = Modifier.fillMaxWidth().height(72.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(72.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = if (isTracking) RoadSevere else MaterialTheme.colorScheme.primary
                 ),
