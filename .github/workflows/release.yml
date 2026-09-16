@@ -45,8 +45,8 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          # 3. CHANGE THE PUBLIC GITHUB RELEASE TITLE HERE:
-          name: "Work in Progress - ${{ github.ref_name }}"
+          # Changed to your requested title format
+          name: "PlotHole - ${{ github.ref_name }}"
           files: plothole-${{ github.ref_name }}.apk
           generate_release_notes: true
         env:
