@@ -4,59 +4,93 @@ import android.content.Context
 import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import com.app.plothole.BuildConfig
 import com.app.plothole.data.AppDatabase
-import kotlinx.coroutines.delay
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.TimeUnit
 
 class SyncWorker(
     context: Context,
     workerParams: WorkerParameters
 ) : CoroutineWorker(context, workerParams) {
 
+    // A single OkHttpClient instance is best practice
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .writeTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .build()
+
     override suspend fun doWork(): Result {
+        val supabaseUrl = BuildConfig.SUPABASE_URL
+        val supabaseKey = BuildConfig.SUPABASE_KEY
+
         val database = AppDatabase.getDatabase(applicationContext)
         val dao = database.roadEventDao()
 
-        // 1. Fetch all pending un-synced events
         val pendingEvents = dao.getPendingEvents()
-        if (pendingEvents.isEmpty()) {
-            Log.d("SyncWorker", "No pending road events to sync.")
-            return Result.success()
-        }
+        if (pendingEvents.isEmpty()) return Result.success()
 
-        Log.d("SyncWorker", "Found ${pendingEvents.size} pending events. Preparing JSON...")
-
-        // 2. Serialize to a standard JSON Array using built-in Android JSON
+        // 1. Map Kotlin variables to PostgreSQL columns
         val jsonArray = JSONArray()
         for (event in pendingEvents) {
             val item = JSONObject().apply {
-                put("id", event.id)
-                put("deviceId", event.deviceId)
-                put("deviceAlias", event.deviceAlias)
+                put("device_id", event.deviceId)
+                put("device_alias", event.deviceAlias)
                 put("timestamp", event.timestamp)
-                put("h3HexagonId", event.h3HexagonId)
-                put("speedKmh", event.speedKmh)
-                put("riClass", event.riClass)
+                put("h3_hexagon_id", event.h3HexagonId)
+                put("speed_kmh", event.speedKmh)
+                put("ri_class", event.riClass)
+                // Note: We don't send the local Room 'id'. Supabase will generate its own.
             }
             jsonArray.put(item)
         }
 
         val payload = jsonArray.toString()
-        Log.d("SyncWorker", "Outgoing Payload: $payload")
+        val mediaType = "application/json; charset=utf-8".toMediaType()
+        val requestBody = payload.toRequestBody(mediaType)
+
+        // 2. Build the Supabase REST request
+        val request = Request.Builder()
+            .url(supabaseUrl)
+            .post(requestBody)
+            .addHeader("apikey", supabaseKey)
+            .addHeader("Authorization", "Bearer $supabaseKey")
+            .addHeader("Content-Type", "application/json")
+            .addHeader(
+                "Prefer",
+                "return=minimal"
+            ) // Tells Supabase not to send the whole payload back
+            .build()
 
         return try {
-            // 3. Mock network transmission (Simulating endpoint request)
-            delay(1500)
+            // 3. Execute Network Call
+            val response = client.newCall(request).execute()
 
-            // 4. Update the local delta state upon successful transmission
-            val syncedEvents = pendingEvents.map { it.copy(syncStatus = 1) }
-            dao.updateEvents(syncedEvents)
-
-            Log.d("SyncWorker", "Successfully synced and updated ${syncedEvents.size} events.")
-            Result.success()
-        } catch (e: Exception) {
-            Log.e("SyncWorker", "Delta sync failed, will retry later.", e)
+            if (response.isSuccessful) {
+                // 4. If cloud accepts it, update local SQLite rows to synced
+                val syncedEvents = pendingEvents.map { it.copy(syncStatus = 1) }
+                dao.updateEvents(syncedEvents)
+                Log.d(
+                    "SyncWorker",
+                    "Successfully uploaded ${syncedEvents.size} events to Supabase."
+                )
+                Result.success()
+            } else {
+                Log.e(
+                    "SyncWorker",
+                    "Supabase rejected payload: ${response.code} - ${response.message}"
+                )
+                Result.retry() // WorkManager will try again later!
+            }
+        } catch (e: IOException) {
+            Log.e("SyncWorker", "Network failure during sync", e)
             Result.retry()
         }
     }
