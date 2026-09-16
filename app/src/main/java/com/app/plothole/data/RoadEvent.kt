@@ -11,5 +11,6 @@ data class RoadEvent(
     val speedKmh: Float,
     val riClass: Int,
     val syncStatus: Int = 0, // 0 = PENDING, 1 = SYNCED
-    val deviceId: String
+    val deviceId: String,
+    val deviceAlias: String
 )

@@ -14,10 +14,10 @@ import android.hardware.SensorManager
 import android.os.IBinder
 import android.os.Looper
 import androidx.core.app.NotificationCompat
+import com.app.plothole.DeviceConfig
 import com.app.plothole.data.AppDatabase
 import com.app.plothole.data.RoadEvent
 import com.app.plothole.engine.AiEngine
-import com.app.plothole.utils.DeviceConfig
 import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
@@ -50,6 +50,8 @@ class TelemetryService : Service(), SensorEventListener {
 
     private lateinit var deviceId: String
 
+    private lateinit var deviceAlias: String
+
     override fun onCreate() {
         super.onCreate()
         database = AppDatabase.getDatabase(this)
@@ -59,6 +61,7 @@ class TelemetryService : Service(), SensorEventListener {
         linearAccelSensor = sensorManager.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
         fusedLocationClient = LocationServices.getFusedLocationProviderClient(this)
         deviceId = DeviceConfig.getDeviceId(this)
+        deviceAlias = DeviceConfig.getDeviceAlias(this)
         
         createNotificationChannel()
     }
@@ -130,7 +133,8 @@ class TelemetryService : Service(), SensorEventListener {
                 speedKmh = speed,
                 riClass = riClass,
                 syncStatus = 0,
-                deviceId = deviceId
+                deviceId = deviceId,
+                deviceAlias = deviceAlias
             )
             database.roadEventDao().insertEvent(event)
         }

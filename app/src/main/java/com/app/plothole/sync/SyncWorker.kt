@@ -33,6 +33,7 @@ class SyncWorker(
             val item = JSONObject().apply {
                 put("id", event.id)
                 put("deviceId", event.deviceId)
+                put("deviceAlias", event.deviceAlias)
                 put("timestamp", event.timestamp)
                 put("h3HexagonId", event.h3HexagonId)
                 put("speedKmh", event.speedKmh)

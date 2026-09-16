@@ -124,7 +124,7 @@ fun EventCard(event: RoadEvent) {
                     color = TextSecondary
                 )
                 Text(
-                    text = "Device: ${event.deviceId}",
+                    text = "Device: ${event.deviceAlias}",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary
                 )
