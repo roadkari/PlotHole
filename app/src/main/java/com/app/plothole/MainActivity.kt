@@ -37,6 +37,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,6 +59,7 @@ import com.app.plothole.ui.theme.RoadRough
 import com.app.plothole.ui.theme.RoadSevere
 import com.app.plothole.ui.theme.RoadSmooth
 import com.app.plothole.ui.theme.TextSecondary
+import com.app.plothole.utils.OtaUpdater
 import com.google.android.gms.common.api.ResolvableApiException
 import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationServices
@@ -65,6 +67,7 @@ import com.google.android.gms.location.LocationSettingsRequest
 import com.google.android.gms.location.Priority
 import java.util.concurrent.TimeUnit
 
+enum class AppScreen { DASHBOARD, INSPECTOR, SETTINGS }
 class MainActivity : ComponentActivity() {
 
     // --- Permissions Launcher ---
@@ -88,11 +91,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    val otaUpdater = OtaUpdater(this)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         scheduleDeltaSync()
         val database = AppDatabase.getDatabase(this)
+        val otaUpdater = com.app.plothole.utils.OtaUpdater(this)
+        val currentVersion = BuildConfig.VERSION_NAME
 
         setContent {
             PlotHoleTheme {
@@ -102,30 +109,49 @@ class MainActivity : ComponentActivity() {
                 val speed by TelemetryState.speedKmh.collectAsState()
                 val riClass by TelemetryState.riClass.collectAsState()
 
+                val currentVersion = com.app.plothole.BuildConfig.VERSION_NAME
+                var updateAvailable by remember { mutableStateOf<Pair<String, String>?>(null) }
+                var isCheckingUpdate by remember { mutableStateOf(false) }
+                val coroutineScope = rememberCoroutineScope()
+
                 // 2. Observe the SQLite pending rows reactively
-                val pendingSyncs by database.roadEventDao().getPendingCountFlow().collectAsState(initial = 0)
+                val pendingSyncs by database.roadEventDao().getPendingCountFlow()
+                    .collectAsState(initial = 0)
                 val recentEvents by database.roadEventDao().getRecentEventsFlow()
                     .collectAsState(initial = emptyList())
                 var showInspector by remember { mutableStateOf(false) } // Controls which screen to show
+                var currentScreen by remember { mutableStateOf(AppScreen.DASHBOARD) }
 
-                // 3. THE MISSING SWITCH LOGIC
-                if (showInspector) {
-                    com.app.plothole.ui.screens.TelemetryInspector(
-                        events = recentEvents,
-                        onClose = { showInspector = false }
-                    )
-                } else {
-                    FleetDashboard(
-                        isTracking = isTracking,
-                        hasGpsLock = hasGpsLock,
-                        speed = speed,
-                        riClass = riClass,
-                        pendingSyncs = pendingSyncs,
-                        onToggleTracking = {
-                            if (isTracking) stopTelemetryService() else checkPermissionsAndStart()
-                        },
-                        onOpenInspector = { showInspector = true }
-                    )
+                when (currentScreen) {
+                    AppScreen.INSPECTOR -> {
+                        com.app.plothole.ui.screens.TelemetryInspector(
+                            events = recentEvents,
+                            onClose = { currentScreen = AppScreen.DASHBOARD }
+                        )
+                    }
+
+                    AppScreen.SETTINGS -> {
+                        com.app.plothole.ui.screens.SettingsScreen(
+                            currentVersion = currentVersion,
+                            otaUpdater = otaUpdater,
+                            onClose = { currentScreen = AppScreen.DASHBOARD }
+                        )
+                    }
+
+                    AppScreen.DASHBOARD -> {
+                        FleetDashboard(
+                            isTracking = isTracking,
+                            hasGpsLock = hasGpsLock,
+                            speed = speed,
+                            riClass = riClass,
+                            pendingSyncs = pendingSyncs,
+                            onToggleTracking = {
+                                if (isTracking) stopTelemetryService() else checkPermissionsAndStart()
+                            },
+                            onOpenInspector = { currentScreen = AppScreen.INSPECTOR },
+                            onOpenSettings = { currentScreen = AppScreen.SETTINGS } // NEW
+                        )
+                    }
                 }
             }
         }
@@ -215,7 +241,8 @@ fun FleetDashboard(
     riClass: Int,
     pendingSyncs: Int,
     onToggleTracking: () -> Unit,
-    onOpenInspector: () -> Unit
+    onOpenInspector: () -> Unit,
+    onOpenSettings: () -> Unit
 ) {
     val riColor = when (riClass) {
         0 -> RoadSmooth
@@ -254,6 +281,9 @@ fun FleetDashboard(
 
                 TextButton(onClick = onOpenInspector) {
                     Text("DATA", style = MaterialTheme.typography.labelLarge)
+                }
+                TextButton(onClick = onOpenSettings) {
+                    Text("SETTING", style = MaterialTheme.typography.labelLarge)
                 }
             }
 
