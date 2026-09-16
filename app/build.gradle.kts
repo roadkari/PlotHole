@@ -85,6 +85,8 @@ dependencies {
 
     // WorkManager for background delta sync
     implementation(libs.androidx.work.runtime.ktx)
+
+    implementation(libs.okhttp)
 }
 
 // Added description to fix the Gradle task warning
