@@ -3,11 +3,16 @@ name: Build and Publish OTA Release
 on:
   push:
     tags:
-      - 'v*' # This workflow only runs when you push a tag like "v1.0.1"
+      - 'v*'
+
+# 1. ADD THIS PERMISSIONS BLOCK:
+permissions:
+  contents: write
 
 jobs:
   build:
-    name: Build APK and Create Release
+    # 2. CHANGE THE JOB NAME HERE:
+    name: Roadwork Ongoing
     runs-on: ubuntu-latest
 
     steps:
@@ -31,8 +36,6 @@ jobs:
       - name: Grant Execute Permission for Gradle
         run: chmod +x gradlew
 
-      # NOTE: We build the Debug APK here because it is automatically signed
-      # by the Android SDK. Unsigned release APKs cannot be sideloaded.
       - name: Build Debug APK
         run: ./gradlew assembleDebug
 
@@ -42,6 +45,8 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          # 3. CHANGE THE PUBLIC GITHUB RELEASE TITLE HERE:
+          name: "Work in Progress - ${{ github.ref_name }}"
           files: plothole-${{ github.ref_name }}.apk
           generate_release_notes: true
         env:
