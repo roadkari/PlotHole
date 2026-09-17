@@ -6,7 +6,7 @@ data class TelemetryUiState(
     val isTracking: Boolean = false,
     val hasGpsLock: Boolean = false,
     val speed: Float = 0f,
-    val riClass: String = "Smooth",
+    val riClass: Int = 0,
     val pendingSyncs: Int = 0,
     val recentEvents: List<RoadEvent> = emptyList()
 )

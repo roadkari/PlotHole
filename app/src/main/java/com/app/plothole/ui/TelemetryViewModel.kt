@@ -4,28 +4,35 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.app.plothole.data.AppDatabase
-import kotlinx.coroutines.flow.*
-import kotlinx.coroutines.launch
+import com.app.plothole.data.RoadEvent
+import com.app.plothole.service.TelemetryState
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 
 class TelemetryViewModel(application: Application) : AndroidViewModel(application) {
 
     private val database = AppDatabase.getDatabase(application)
     private val roadEventDao = database.roadEventDao()
 
-    // Internal mutable state for real-time sensor/service events
-    private val _serviceState = MutableStateFlow(
-        TelemetryUiState()
-    )
-
-    // Combined state: merges Room queries with runtime service state
+    // Combined state: merges TelemetryState (from Service) with Room queries
     val uiState: StateFlow<TelemetryUiState> = combine(
-        _serviceState,
+        TelemetryState.isTracking,
+        TelemetryState.hasGpsLock,
+        TelemetryState.speedKmh,
+        TelemetryState.riClass,
         roadEventDao.getPendingCountFlow(),
         roadEventDao.getRecentEventsFlow()
-    ) { serviceState, unsyncedCount, events ->
-        serviceState.copy(
-            pendingSyncs = unsyncedCount,
-            recentEvents = events
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        TelemetryUiState(
+            isTracking = values[0] as Boolean,
+            hasGpsLock = values[1] as Boolean,
+            speed = values[2] as Float,
+            riClass = values[3] as Int,
+            pendingSyncs = values[4] as Int,
+            recentEvents = values[5] as List<RoadEvent>
         )
     }.stateIn(
         scope = viewModelScope,
@@ -33,17 +40,7 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
         initialValue = TelemetryUiState()
     )
 
-    fun updateTelemetry(speed: Float, riClass: String, hasGps: Boolean) {
-        _serviceState.update { current ->
-            current.copy(
-                speed = speed,
-                riClass = riClass,
-                hasGpsLock = hasGps
-            )
-        }
-    }
-
     fun setTrackingStatus(isTracking: Boolean) {
-        _serviceState.update { it.copy(isTracking = isTracking) }
+        TelemetryState.isTracking.value = isTracking
     }
 }

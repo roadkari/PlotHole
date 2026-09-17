@@ -11,6 +11,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,36 +27,45 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
-import com.app.plothole.data.AppDatabase
 import com.app.plothole.service.TelemetryService
-import com.app.plothole.service.TelemetryState
 import com.app.plothole.sync.SyncWorker
+import com.app.plothole.ui.TelemetryViewModel
+import com.app.plothole.ui.icons.CloudSync
+import com.app.plothole.ui.icons.PlotHoleIcons
+import com.app.plothole.ui.icons.Settings
+import com.app.plothole.ui.navigation.DashboardRoute
+import com.app.plothole.ui.navigation.InspectorRoute
+import com.app.plothole.ui.navigation.SettingsRoute
+import com.app.plothole.ui.screens.SettingsScreen
+import com.app.plothole.ui.screens.TelemetryInspector
 import com.app.plothole.ui.theme.PlotHoleTheme
 import com.app.plothole.ui.theme.RoadModerate
 import com.app.plothole.ui.theme.RoadRough
@@ -67,10 +80,11 @@ import com.google.android.gms.location.LocationSettingsRequest
 import com.google.android.gms.location.Priority
 import java.util.concurrent.TimeUnit
 
-enum class AppScreen { DASHBOARD, INSPECTOR, SETTINGS }
 class MainActivity : ComponentActivity() {
 
-    // --- Permissions Launcher ---
+    private val viewModel: TelemetryViewModel by viewModels()
+    private lateinit var otaUpdater: OtaUpdater
+
     private val requestPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { permissions ->
@@ -91,65 +105,78 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    val otaUpdater = OtaUpdater(this)
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        otaUpdater = OtaUpdater(this)
         scheduleDeltaSync()
-        val database = AppDatabase.getDatabase(this)
-        val otaUpdater = com.app.plothole.utils.OtaUpdater(this)
+
         val currentVersion = BuildConfig.VERSION_NAME
 
         setContent {
             PlotHoleTheme {
-                // 1. Observe the background Foreground Service state!
-                val isTracking by TelemetryState.isTracking.collectAsState()
-                val hasGpsLock by TelemetryState.hasGpsLock.collectAsState()
-                val speed by TelemetryState.speedKmh.collectAsState()
-                val riClass by TelemetryState.riClass.collectAsState()
+                val navController = rememberNavController()
+                val uiState by viewModel.uiState.collectAsState()
 
-                val currentVersion = com.app.plothole.BuildConfig.VERSION_NAME
-                var updateAvailable by remember { mutableStateOf<Pair<String, String>?>(null) }
-                var isCheckingUpdate by remember { mutableStateOf(false) }
-                val coroutineScope = rememberCoroutineScope()
+                val transitionDuration = 300
 
-                // 2. Observe the SQLite pending rows reactively
-                val pendingSyncs by database.roadEventDao().getPendingCountFlow()
-                    .collectAsState(initial = 0)
-                val recentEvents by database.roadEventDao().getRecentEventsFlow()
-                    .collectAsState(initial = emptyList())
-                var showInspector by remember { mutableStateOf(false) } // Controls which screen to show
-                var currentScreen by remember { mutableStateOf(AppScreen.DASHBOARD) }
-
-                when (currentScreen) {
-                    AppScreen.INSPECTOR -> {
-                        com.app.plothole.ui.screens.TelemetryInspector(
-                            events = recentEvents,
-                            onClose = { currentScreen = AppScreen.DASHBOARD }
+                NavHost(
+                    navController = navController,
+                    startDestination = DashboardRoute,
+                    enterTransition = {
+                        slideIntoContainer(
+                            towards = AnimatedContentTransitionScope.SlideDirection.Start,
+                            animationSpec = tween(transitionDuration, easing = FastOutSlowInEasing)
+                        )
+                    },
+                    exitTransition = {
+                        slideOutOfContainer(
+                            towards = AnimatedContentTransitionScope.SlideDirection.Start,
+                            animationSpec = tween(transitionDuration, easing = FastOutSlowInEasing)
+                        )
+                    },
+                    popEnterTransition = {
+                        slideIntoContainer(
+                            towards = AnimatedContentTransitionScope.SlideDirection.End,
+                            animationSpec = tween(transitionDuration, easing = FastOutSlowInEasing)
+                        )
+                    },
+                    popExitTransition = {
+                        slideOutOfContainer(
+                            towards = AnimatedContentTransitionScope.SlideDirection.End,
+                            animationSpec = tween(transitionDuration, easing = FastOutSlowInEasing)
+                        )
+                    }
+                ) {
+                    composable<DashboardRoute> {
+                        FleetDashboard(
+                            isTracking = uiState.isTracking,
+                            hasGpsLock = uiState.hasGpsLock,
+                            speed = uiState.speed,
+                            riClass = uiState.riClass,
+                            pendingSyncs = uiState.pendingSyncs,
+                            onToggleTracking = {
+                                val willTrack = !uiState.isTracking
+                                if (willTrack) checkPermissionsAndStart() else stopTelemetryService()
+                                viewModel.setTrackingStatus(willTrack)
+                            },
+                            onOpenInspector = { navController.navigate(InspectorRoute) },
+                            onOpenSettings = { navController.navigate(SettingsRoute) }
                         )
                     }
 
-                    AppScreen.SETTINGS -> {
-                        com.app.plothole.ui.screens.SettingsScreen(
+                    composable<InspectorRoute> {
+                        TelemetryInspector(
+                            events = uiState.recentEvents,
+                            onClose = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable<SettingsRoute> {
+                        SettingsScreen(
                             currentVersion = currentVersion,
                             otaUpdater = otaUpdater,
-                            onClose = { currentScreen = AppScreen.DASHBOARD }
-                        )
-                    }
-
-                    AppScreen.DASHBOARD -> {
-                        FleetDashboard(
-                            isTracking = isTracking,
-                            hasGpsLock = hasGpsLock,
-                            speed = speed,
-                            riClass = riClass,
-                            pendingSyncs = pendingSyncs,
-                            onToggleTracking = {
-                                if (isTracking) stopTelemetryService() else checkPermissionsAndStart()
-                            },
-                            onOpenInspector = { currentScreen = AppScreen.INSPECTOR },
-                            onOpenSettings = { currentScreen = AppScreen.SETTINGS } // NEW
+                            onClose = { navController.popBackStack() }
                         )
                     }
                 }
@@ -160,7 +187,6 @@ class MainActivity : ComponentActivity() {
     // --- PERMISSIONS & HARDWARE ROUTING ---
 
     private fun checkPermissionsAndStart() {
-        // Request Location + Android 13 Notification permissions
         val permissions = mutableListOf(
             Manifest.permission.ACCESS_FINE_LOCATION,
             Manifest.permission.ACCESS_COARSE_LOCATION
@@ -208,7 +234,7 @@ class MainActivity : ComponentActivity() {
         val intent = Intent(this, TelemetryService::class.java).apply {
             action = "STOP_SERVICE"
         }
-        startService(intent) // Triggers onStartCommand with the STOP_SERVICE action
+        startService(intent)
         triggerImmediateSync()
     }
 
@@ -267,26 +293,53 @@ fun FleetDashboard(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(24.dp),
+                .padding(horizontal = 24.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
+            // --- Top Bar: Status + Icons ---
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                StatusIndicator(label = "GPS", active = hasGpsLock)
-                StatusIndicator(label = "SYNC PENDING: $pendingSyncs", active = pendingSyncs == 0)
-
-                TextButton(onClick = onOpenInspector) {
-                    Text("DATA", style = MaterialTheme.typography.labelLarge)
+                // Left: GPS & Sync Status
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    StatusDot(active = hasGpsLock, label = "GPS")
+                    if (pendingSyncs > 0) {
+                        Text(
+                            text = "$pendingSyncs",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = RoadModerate
+                        )
+                    }
                 }
-                TextButton(onClick = onOpenSettings) {
-                    Text("SETTING", style = MaterialTheme.typography.labelLarge)
+
+                // Right: Icon buttons
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    IconButton(onClick = onOpenInspector) {
+                        Icon(
+                            imageVector = PlotHoleIcons.CloudSync,
+                            contentDescription = "Data Inspector",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                    IconButton(onClick = onOpenSettings) {
+                        Icon(
+                            imageVector = PlotHoleIcons.Settings,
+                            contentDescription = "Settings",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
                 }
             }
 
+            // --- Speed Display ---
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     text = "%.1f".format(speed),
@@ -296,6 +349,7 @@ fun FleetDashboard(
                 Text("km/h", style = MaterialTheme.typography.titleLarge, color = TextSecondary)
             }
 
+            // --- Road State Card ---
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -314,6 +368,7 @@ fun FleetDashboard(
                 }
             }
 
+            // --- Start/Stop Button ---
             Button(
                 onClick = onToggleTracking,
                 modifier = Modifier
@@ -339,20 +394,18 @@ fun FleetDashboard(
 }
 
 @Composable
-fun StatusIndicator(label: String, active: Boolean) {
+fun StatusDot(active: Boolean, label: String) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(
             modifier = Modifier
-                .size(12.dp)
-                .background(
-                    color = if (active) RoadSmooth else RoadModerate,
-                    shape = RoundedCornerShape(50)
-                )
+                .size(10.dp)
+                .clip(CircleShape)
+                .background(if (active) RoadSmooth else RoadModerate)
         )
-        Spacer(modifier = Modifier.width(8.dp))
+        Spacer(modifier = Modifier.width(6.dp))
         Text(
             text = label,
-            style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.labelMedium,
             color = if (active) MaterialTheme.colorScheme.onBackground else TextSecondary
         )
     }
