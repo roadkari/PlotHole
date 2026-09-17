@@ -27,6 +27,7 @@ fun PlotHoleTheme(
         SideEffect {
             val window = (view.context as Activity).window
             window.statusBarColor = FleetDarkColorScheme.background.toArgb()
+            window.decorView.setBackgroundColor(FleetDarkColorScheme.background.toArgb())
             WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = false
         }
     }
