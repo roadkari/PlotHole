@@ -9,15 +9,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.ListItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -33,11 +33,18 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.app.plothole.ui.TelemetryUiState
-import com.app.plothole.ui.theme.RoadSevere
-import com.app.plothole.ui.theme.RoadSmooth
+import com.app.plothole.ui.icons.APKInstall
+import com.app.plothole.ui.icons.ArrowBack
+import com.app.plothole.ui.icons.CloudOff
+import com.app.plothole.ui.icons.Database
+import com.app.plothole.ui.icons.MobileSensorHigh
+import com.app.plothole.ui.icons.PlotHoleIcons
+import com.app.plothole.ui.icons.Profile
+import com.app.plothole.ui.icons.Sync
 import com.app.plothole.ui.theme.TextSecondary
 import com.app.plothole.utils.OtaUpdater
 import kotlinx.coroutines.launch
@@ -57,7 +64,6 @@ fun SettingsScreen(
     var isCheckingUpdate by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
 
-    // Dialog States
     var showAliasDialog by remember { mutableStateOf(false) }
     var showClearDialog by remember { mutableStateOf(false) }
     var tempAliasText by remember { mutableStateOf("") }
@@ -65,18 +71,22 @@ fun SettingsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Settings") },
+                title = { /* Empty to allow the large custom header below */ },
                 navigationIcon = {
-                    TextButton(onClick = onClose) {
-                        Text("BACK", color = MaterialTheme.colorScheme.onSurface)
+                    IconButton(onClick = onClose) {
+                        Icon(
+                            imageVector = PlotHoleIcons.ArrowBack,
+                            contentDescription = "Back",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    titleContentColor = MaterialTheme.colorScheme.onSurface
+                    containerColor = MaterialTheme.colorScheme.background
                 )
             )
-        }
+        },
+        containerColor = MaterialTheme.colorScheme.background
     ) { paddingValues ->
         Column(
             modifier = Modifier
@@ -84,89 +94,76 @@ fun SettingsScreen(
                 .padding(paddingValues)
                 .verticalScroll(rememberScrollState())
         ) {
-            // --- SECTION 1: IDENTITY ---
-            SettingsSectionHeader("PROFILE & IDENTITY")
-            ListItem(
-                headlineContent = { Text("Device Alias") },
-                supportingContent = { Text(uiState.deviceAlias) },
-                modifier = Modifier.clickable {
+            // Large Top Header
+            Text(
+                text = "Settings",
+                style = MaterialTheme.typography.displayMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp)
+            )
+
+            // --- SECTION: PROFILE ---
+            SettingsItem(
+                icon = PlotHoleIcons.Profile,
+                headline = "Device Alias",
+                supportingText = uiState.deviceAlias,
+                onClick = {
                     tempAliasText = uiState.deviceAlias
                     showAliasDialog = true
                 }
             )
+            SettingsDivider()
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-
-            // --- SECTION 2: DIAGNOSTICS ---
-            SettingsSectionHeader("HARDWARE DIAGNOSTICS")
-            Card(
+            // --- SECTION: DIAGNOSTICS ---
+            SettingsItem(
+                icon = PlotHoleIcons.MobileSensorHigh,
+                headline = "Hardware Diagnostics",
+                supportingText = if (uiState.hasGpsLock) "GPS Locked • Streaming live data" else "Searching for GPS...",
+                onClick = { /* Could expand/collapse in future */ }
+            )
+            // Flat inline metrics matching the indented style
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                shape = RoundedCornerShape(12.dp)
+                    .padding(start = 76.dp, end = 24.dp, bottom = 20.dp),
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        "Linear Acceleration (m/s²)",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = TextSecondary
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        DiagnosticMetric("X-Axis", uiState.accelX)
-                        DiagnosticMetric("Y-Axis", uiState.accelY)
-                        DiagnosticMetric("Z-Axis", uiState.accelZ)
-                    }
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Text(
-                        text = if (uiState.hasGpsLock) "GPS: LOCKED" else "GPS: SEARCHING...",
-                        color = if (uiState.hasGpsLock) RoadSmooth else RoadSevere,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+                DiagnosticMetric("X-Axis", uiState.accelX)
+                DiagnosticMetric("Y-Axis", uiState.accelY)
+                DiagnosticMetric("Z-Axis", uiState.accelZ)
             }
+            SettingsDivider()
 
-            HorizontalDivider(
-                modifier = Modifier.padding(top = 8.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant
+            // --- SECTION: DATA & SYNC ---
+            SettingsItem(
+                icon = PlotHoleIcons.Database,
+                headline = "Local Database",
+                supportingText = "${uiState.totalEventsCount} total logs stored",
+                onClick = { /* Informational */ }
             )
+            SettingsItem(
+                icon = PlotHoleIcons.Sync,
+                headline = "Force Sync Now",
+                supportingText = "${uiState.pendingSyncs} logs pending upload",
+                onClick = onForceSync
+            )
+            SettingsItem(
+                icon = PlotHoleIcons.CloudOff,
+                headline = "Wipe Local Data",
+                supportingText = "Permanently delete unsynced device logs",
+                onClick = { showClearDialog = true },
+                isDestructive = true
+            )
+            SettingsDivider()
 
-            // --- SECTION 3: DATA & SYNC ---
-            SettingsSectionHeader("DATA MANAGEMENT")
-            ListItem(
-                headlineContent = { Text("Local Database Size") },
-                supportingContent = { Text("${uiState.totalEventsCount} total logs") }
-            )
-            ListItem(
-                headlineContent = { Text("Force Sync Now") },
-                supportingContent = { Text("${uiState.pendingSyncs} logs pending upload") },
-                modifier = Modifier.clickable { onForceSync() }
-            )
-            ListItem(
-                headlineContent = { Text("Wipe Local Data", color = RoadSevere) },
-                supportingContent = { Text("Deletes all historical logs from this device") },
-                modifier = Modifier.clickable { showClearDialog = true }
-            )
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-
-            // --- SECTION 4: SYSTEM & UPDATES ---
-            SettingsSectionHeader("SYSTEM")
+            // --- SECTION: UPDATES ---
             if (updateAvailable != null) {
-                ListItem(
-                    headlineContent = {
-                        Text(
-                            "Install Update ${updateAvailable!!.first}",
-                            color = RoadSmooth
-                        )
-                    },
-                    supportingContent = { Text("Tap to download and install") },
-                    modifier = Modifier.clickable {
+                SettingsItem(
+                    icon = PlotHoleIcons.APKInstall,
+                    headline = "Update Available: ${updateAvailable!!.first}",
+                    supportingText = "Tap to download and install",
+                    onClick = {
                         otaUpdater.downloadAndInstall(
                             updateAvailable!!.second,
                             updateAvailable!!.first
@@ -174,14 +171,14 @@ fun SettingsScreen(
                     }
                 )
             } else {
-                ListItem(
-                    headlineContent = { Text("App Version: $currentVersion") },
-                    supportingContent = { Text(if (isCheckingUpdate) "Checking GitHub..." else "Tap to check for updates") },
-                    modifier = Modifier.clickable {
+                SettingsItem(
+                    icon = PlotHoleIcons.APKInstall,
+                    headline = "App Version",
+                    supportingText = if (isCheckingUpdate) "Checking GitHub..." else "$currentVersion • Tap to check for updates",
+                    onClick = {
                         if (!isCheckingUpdate) {
                             isCheckingUpdate = true
                             coroutineScope.launch {
-                                // REPLACE "YOUR_GITHUB_NAME" with your actual GitHub username!
                                 val latest =
                                     otaUpdater.checkForLatestRelease("YOUR_GITHUB_NAME", "PlotHole")
                                 if (latest != null && latest.first != "v$currentVersion") {
@@ -196,7 +193,7 @@ fun SettingsScreen(
         }
     }
 
-    // --- DIALOGS ---
+    // --- DIALOGS (Remain Unchanged) ---
     if (showAliasDialog) {
         AlertDialog(
             onDismissRequest = { showAliasDialog = false },
@@ -219,7 +216,7 @@ fun SettingsScreen(
                 TextButton(onClick = { showAliasDialog = false }) {
                     Text(
                         "CANCEL",
-                        color = TextSecondary
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -235,13 +232,13 @@ fun SettingsScreen(
                 TextButton(onClick = {
                     onClearData()
                     showClearDialog = false
-                }) { Text("DELETE", color = RoadSevere) }
+                }) { Text("DELETE", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
                 TextButton(onClick = { showClearDialog = false }) {
                     Text(
                         "CANCEL",
-                        color = TextSecondary
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -271,4 +268,56 @@ fun DiagnosticMetric(label: String, value: Float) {
             fontWeight = FontWeight.Bold
         )
     }
+}
+
+@Composable
+fun SettingsItem(
+    icon: ImageVector,
+    headline: String,
+    supportingText: String,
+    onClick: () -> Unit,
+    isDestructive: Boolean = false
+) {
+    val contentColor =
+        if (isDestructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+    val supportingColor =
+        if (isDestructive) MaterialTheme.colorScheme.error.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 24.dp, vertical = 20.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = contentColor,
+            modifier = Modifier.size(28.dp)
+        )
+        Spacer(modifier = Modifier.width(24.dp))
+        Column {
+            Text(
+                text = headline,
+                style = MaterialTheme.typography.titleLarge,
+                color = contentColor
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = supportingText,
+                style = MaterialTheme.typography.bodyMedium,
+                color = supportingColor
+            )
+        }
+    }
+}
+
+@Composable
+fun SettingsDivider() {
+    HorizontalDivider(
+        modifier = Modifier.padding(start = 76.dp), // Indents past the icon matching standard Android settings
+        thickness = 1.dp,
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+    )
 }

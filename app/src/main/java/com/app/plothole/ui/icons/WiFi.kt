@@ -1,4 +1,4 @@
-package com.example.test
+package com.app.plothole.ui.icons
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathFillType
@@ -10,7 +10,7 @@ import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.unit.dp
 
 @Suppress("CheckReturnValue")
-public val wifi: ImageVector
+val PlotHoleIcons.WiFi: ImageVector
     get() {
         if (_wifi != null) {
             return _wifi!!
@@ -33,7 +33,7 @@ public val wifi: ImageVector
                         strokeLineCap = StrokeCap.Butt,
                         strokeLineJoin = StrokeJoin.Bevel,
                         strokeLineMiter = 1f,
-                        pathFillType = PathFillType.Companion.NonZero,
+                        pathFillType = PathFillType.NonZero,
                     ) {
                         moveTo(10.23f, 20.27f)
                         quadTo(9.5f, 19.55f, 9.5f, 18.5f)

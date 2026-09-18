@@ -1,4 +1,4 @@
-package com.example.test
+package com.app.plothole.ui.icons
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathFillType
@@ -10,7 +10,7 @@ import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.unit.dp
 
 @Suppress("CheckReturnValue")
-public val sync: ImageVector
+val PlotHoleIcons.Sync: ImageVector
     get() {
         if (_sync != null) {
             return _sync!!
@@ -33,7 +33,7 @@ public val sync: ImageVector
                         strokeLineCap = StrokeCap.Butt,
                         strokeLineJoin = StrokeJoin.Bevel,
                         strokeLineMiter = 1f,
-                        pathFillType = PathFillType.Companion.NonZero,
+                        pathFillType = PathFillType.NonZero,
                     ) {
                         moveTo(4f, 20f)
                         verticalLineTo(18f)
