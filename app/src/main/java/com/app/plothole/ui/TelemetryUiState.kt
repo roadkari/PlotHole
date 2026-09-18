@@ -10,4 +10,8 @@ data class TelemetryUiState(
     val pendingSyncs: Int = 0,
     val totalEventsCount: Int = 0,
     val recentEvents: List<RoadEvent> = emptyList(),
+    val accelX: Float = 0f,
+    val accelY: Float = 0f,
+    val accelZ: Float = 0f,
+    val deviceAlias: String = ""
 )

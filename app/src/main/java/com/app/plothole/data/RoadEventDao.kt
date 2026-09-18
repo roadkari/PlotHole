@@ -31,4 +31,7 @@ interface RoadEventDao {
 
     @Query("SELECT COUNT(*) FROM road_events")
     fun getTotalCountFlow(): Flow<Int>
+
+    @Query("DELETE FROM road_events")
+    suspend fun deleteAllEvents()
 }

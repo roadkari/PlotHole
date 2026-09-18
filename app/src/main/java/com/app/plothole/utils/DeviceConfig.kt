@@ -40,4 +40,9 @@ object DeviceConfig {
         }
         return alias
     }
+
+    fun setDeviceAlias(context: Context, newAlias: String) {
+        val prefs = context.getSharedPreferences("plothole_prefs", Context.MODE_PRIVATE)
+        prefs.edit { putString("device_alias", newAlias) }
+    }
 }

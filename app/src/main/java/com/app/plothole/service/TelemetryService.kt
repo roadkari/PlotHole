@@ -111,18 +111,21 @@ class TelemetryService : Service(), SensorEventListener {
         if (!isModelReady || !TelemetryState.hasGpsLock.value || event == null) return
 
         if (event.sensor.type == Sensor.TYPE_LINEAR_ACCELERATION) {
+
+            TelemetryState.accelX.value = event.values[0]
+            TelemetryState.accelY.value = event.values[1]
+            TelemetryState.accelZ.value = event.values[2]
+
             zBuffer[bufferIndex] = event.values[2]
             bufferIndex++
 
             if (bufferIndex == 50) {
                 val speed = TelemetryState.speedKmh.value
                 val predictedClass = AiEngine.predict(zBuffer, speed)
-                
-                TelemetryState.riClass.value = predictedClass
 
+                TelemetryState.riClass.value = predictedClass
                 val h3HexId = AiEngine.getH3Hexagon(currentLat, currentLng, 14)
                 saveEventToDatabase(predictedClass, speed, h3HexId)
-
                 bufferIndex = 0
             }
         }

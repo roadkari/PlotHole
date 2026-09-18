@@ -189,6 +189,10 @@ class MainActivity : ComponentActivity() {
                         SettingsScreen(
                             currentVersion = currentVersion,
                             otaUpdater = otaUpdater,
+                            uiState = uiState,
+                            onUpdateAlias = { newAlias -> viewModel.updateDeviceAlias(newAlias) },
+                            onClearData = { viewModel.clearDatabase() },
+                            onForceSync = { triggerImmediateSync() },
                             onClose = { navController.popBackStack() }
                         )
                     }
