@@ -33,26 +33,28 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -67,9 +69,11 @@ import com.app.plothole.service.TelemetryService
 import com.app.plothole.service.TelemetryState
 import com.app.plothole.sync.SyncWorker
 import com.app.plothole.ui.TelemetryViewModel
-import com.app.plothole.ui.icons.CloudSynced
+import com.app.plothole.ui.icons.Database
 import com.app.plothole.ui.icons.PlotHoleIcons
 import com.app.plothole.ui.icons.Settings
+import com.app.plothole.ui.icons.Speed
+import com.app.plothole.ui.icons.Sync
 import com.app.plothole.ui.navigation.DashboardRoute
 import com.app.plothole.ui.navigation.InspectorRoute
 import com.app.plothole.ui.navigation.SettingsRoute
@@ -334,6 +338,7 @@ class MainActivity : ComponentActivity() {
 
 // --- COMPOSE UI ---
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FleetDashboard(
     isTracking: Boolean,
@@ -361,46 +366,24 @@ fun FleetDashboard(
         else -> "UNKNOWN"
     }
 
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .systemBarsPadding()
-                .padding(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            // --- Top Bar: Status + Icons ---
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Left: GPS & Sync Status
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    StatusDot(active = hasGpsLock, isTracking = isTracking, label = "GPS")
-                    if (pendingSyncs > 0) {
-                        Text(
-                            text = "$pendingSyncs",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = RoadModerate
-                        )
-                    }
-                }
-
-                // Right: Icon buttons
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        text = "PlotHole",
+                        style = MaterialTheme.typography.displaySmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                },
+                actions = {
                     IconButton(onClick = onOpenInspector) {
+                        // Using Database icon to match the Settings screen design language
                         Icon(
-                            imageVector = PlotHoleIcons.CloudSynced,
-                            contentDescription = "Data Inspector",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            imageVector = PlotHoleIcons.Database,
+                            contentDescription = "Local Logs",
+                            tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(32.dp)
                         )
                     }
@@ -408,47 +391,104 @@ fun FleetDashboard(
                         Icon(
                             imageVector = PlotHoleIcons.Settings,
                             contentDescription = "Settings",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(32.dp)
                         )
                     }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background
+                )
+            )
+        },
+        containerColor = MaterialTheme.colorScheme.background
+    ) { paddingValues ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(paddingValues)
+                .padding(horizontal = 24.dp, vertical = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            // --- Top Status Header ---
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    StatusDot(active = hasGpsLock, isTracking = isTracking, label = "GPS")
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = PlotHoleIcons.Sync,
+                            contentDescription = null,
+                            tint = if (pendingSyncs > 0) RoadModerate else TextSecondary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "$pendingSyncs Pending",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (pendingSyncs > 0) RoadModerate else TextSecondary
+                        )
+                    }
                 }
+                Spacer(modifier = Modifier.height(16.dp))
             }
 
-            // --- Speed Display ---
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            // --- Center Content: Speed & Road State ---
+            Column(
+                modifier = Modifier.weight(1f),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                // Speedometer
                 Text(
                     text = "%.1f".format(speed),
                     style = MaterialTheme.typography.displayLarge,
                     color = MaterialTheme.colorScheme.onBackground
                 )
-                Text("km/h", style = MaterialTheme.typography.titleLarge, color = TextSecondary)
-            }
-
-            // --- Road State Card ---
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(140.dp),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = riColor.copy(alpha = 0.15f))
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxSize(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Text(
-                        "CURRENT ROAD STATE",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = TextSecondary
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = PlotHoleIcons.Speed,
+                        contentDescription = null,
+                        tint = TextSecondary,
+                        modifier = Modifier.size(20.dp)
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(riText, style = MaterialTheme.typography.headlineLarge, color = riColor)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("km/h", style = MaterialTheme.typography.titleLarge, color = TextSecondary)
+                }
+
+                Spacer(modifier = Modifier.height(48.dp))
+
+                // Road State Panel (Flat architecture)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(riColor.copy(alpha = 0.15f), RoundedCornerShape(16.dp))
+                        .padding(vertical = 24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "CURRENT ROAD STATE",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = riColor.copy(alpha = 0.8f),
+                            letterSpacing = 2.sp
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = riText,
+                            style = MaterialTheme.typography.headlineLarge,
+                            color = riColor
+                        )
+                    }
                 }
             }
 
-            // --- Start/Stop Button ---
+            // --- Bottom Action (Anchored) ---
             Button(
                 onClick = onToggleTracking,
                 modifier = Modifier
@@ -457,7 +497,7 @@ fun FleetDashboard(
                 colors = ButtonDefaults.buttonColors(
                     containerColor = if (isTracking) RoadSevere else MaterialTheme.colorScheme.primary
                 ),
-                shape = RoundedCornerShape(12.dp)
+                shape = RoundedCornerShape(16.dp)
             ) {
                 Text(
                     text = when {

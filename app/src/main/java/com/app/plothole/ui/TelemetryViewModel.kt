@@ -10,6 +10,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.app.plothole.DeviceConfig
 import com.app.plothole.data.AppDatabase
+import com.app.plothole.data.RoadEvent
 import com.app.plothole.service.TelemetryState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,11 +38,13 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
         TelemetryState.riClass,
         roadEventDao.getPendingCountFlow(),
         roadEventDao.getTotalCountFlow(),
+        roadEventDao.getRecentEventsFlow(),
         TelemetryState.accelX,
         TelemetryState.accelY,
         TelemetryState.accelZ,
         _deviceAlias // Bind the new alias flow
     ) { values ->
+        @Suppress("UNCHECKED_CAST")
         TelemetryUiState(
             isTracking = values[0] as Boolean,
             hasGpsLock = values[1] as Boolean,
@@ -49,10 +52,11 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
             riClass = values[3] as Int,
             pendingSyncs = values[4] as Int,
             totalEventsCount = values[5] as Int,
-            accelX = values[6] as Float,
-            accelY = values[7] as Float,
-            accelZ = values[8] as Float,
-            deviceAlias = values[9] as String
+            recentEvents = values[6] as List<RoadEvent>,
+            accelX = values[7] as Float,
+            accelY = values[8] as Float,
+            accelZ = values[9] as Float,
+            deviceAlias = values[10] as String
         )
     }.stateIn(
         scope = viewModelScope,

@@ -127,9 +127,7 @@ fun SettingsScreen(
                     !uiState.isTracking && uiState.hasGpsLock -> "GPS Locked • Tracking is OFF"
                     else -> "Searching for GPS..."
                 },
-                onClick = {
-
-                }
+                onClick = { }
             )
             // Flat inline metrics matching the indented style
             Row(
@@ -223,17 +221,23 @@ fun SettingsScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    onUpdateAlias(tempAliasText)
-                    showAliasDialog = false
-                }) { Text("SAVE") }
+                TextButton(
+                    onClick = {
+                        val cleanedAlias = tempAliasText.trimEnd() // Removes trailing whitespace
+                        if (cleanedAlias.isNotBlank()) {
+                            onUpdateAlias(cleanedAlias)
+                            showAliasDialog = false
+                        }
+                    },
+                    // Disables the button dynamically if the text is empty or just spaces
+                    enabled = tempAliasText.isNotBlank()
+                ) {
+                    Text("SAVE")
+                }
             },
             dismissButton = {
                 TextButton(onClick = { showAliasDialog = false }) {
-                    Text(
-                        "CANCEL",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Text("CANCEL", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         )
