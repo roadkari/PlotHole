@@ -180,7 +180,7 @@ class MainActivity : ComponentActivity() {
                         TelemetryInspector(
                             totalEventsCount = uiState.totalEventsCount,
                             pendingSyncs = uiState.pendingSyncs,
-                            groupedEvents = uiState.groupedEvents,
+                            events = uiState.recentEvents,
                             onClose = { navController.popBackStack() }
                         )
                     }

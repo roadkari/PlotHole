@@ -42,9 +42,8 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
             speed = values[2] as Float,
             riClass = values[3] as Int,
             pendingSyncs = values[4] as Int,
-            recentEvents = recentEventsList,
+            recentEvents = values[5] as List<RoadEvent>,
             totalEventsCount = values[6] as Int,
-            groupedEvents = groupedMap
         )
     }.stateIn(
         scope = viewModelScope,
