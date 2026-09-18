@@ -8,5 +8,7 @@ data class TelemetryUiState(
     val speed: Float = 0f,
     val riClass: Int = 0,
     val pendingSyncs: Int = 0,
-    val recentEvents: List<RoadEvent> = emptyList()
+    val totalEventsCount: Int = 0,
+    val recentEvents: List<RoadEvent> = emptyList(),
+    val groupedEvents: Map<String, List<RoadEvent>> = emptyMap()
 )

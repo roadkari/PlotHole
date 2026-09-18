@@ -28,4 +28,7 @@ interface RoadEventDao {
 
     @Query("SELECT * FROM road_events ORDER BY timestamp DESC LIMIT 100")
     fun getRecentEventsFlow(): kotlinx.coroutines.flow.Flow<List<RoadEvent>>
+
+    @Query("SELECT COUNT(*) FROM road_events")
+    fun getTotalCountFlow(): Flow<Int>
 }

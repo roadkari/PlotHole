@@ -10,12 +10,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -30,6 +33,8 @@ import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.app.plothole.data.RoadEvent
+import com.app.plothole.ui.icons.CloudOff
+import com.app.plothole.ui.icons.PlotHoleIcons
 import com.app.plothole.ui.theme.RoadModerate
 import com.app.plothole.ui.theme.RoadRough
 import com.app.plothole.ui.theme.RoadSevere
@@ -41,7 +46,9 @@ import java.util.Date
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TelemetryInspector(
-    events: List<RoadEvent>,
+    totalEventsCount: Int,
+    pendingSyncs: Int,
+    groupedEvents: Map<String, List<RoadEvent>>,
     onClose: () -> Unit
 ) {
     Scaffold(
@@ -60,20 +67,31 @@ fun TelemetryInspector(
             )
         }
     ) { paddingValues ->
-        if (events.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("No data logged yet.", color = TextSecondary)
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(paddingValues)
-                    .padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                items(events) { event ->
-                    EventCard(event)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(paddingValues)
+                .padding(horizontal = 16.dp)
+        ) {
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Insert Phase 2 Component
+            SummaryHeader(totalCount = totalEventsCount, pendingCount = pendingSyncs)
+
+            if (groupedEvents.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("No data logged yet.", color = TextSecondary)
+                }
+            } else {
+                // We will replace this LazyColumn logic in Phase 3 for sticky headers
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    // Temporary flat map just to keep it compiling before Phase 3
+                    items(groupedEvents.values.flatten()) { event ->
+                        EventCard(event)
+                    }
                 }
             }
         }
@@ -154,6 +172,75 @@ fun EventCard(event: RoadEvent) {
                 contentAlignment = Alignment.Center
             ) {
                 Text(text = riText, color = riColor, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+fun SummaryHeader(totalCount: Int, pendingCount: Int) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 16.dp),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        // Total Logs Metric
+        Card(
+            modifier = Modifier.weight(1f),
+            shape = RoundedCornerShape(12.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant
+            )
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                horizontalAlignment = Alignment.Start
+            ) {
+                Text(
+                    "TOTAL LOGS",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text("$totalCount", style = MaterialTheme.typography.headlineLarge)
+            }
+        }
+
+        Spacer(modifier = Modifier.width(12.dp))
+
+        // Pending Sync Metric
+        Card(
+            modifier = Modifier.weight(1f),
+            shape = RoundedCornerShape(12.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = RoadModerate.copy(alpha = 0.15f) // Yellow tint
+            )
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                horizontalAlignment = Alignment.Start
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = PlotHoleIcons.CloudOff,
+                        contentDescription = null,
+                        tint = RoadModerate,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        "PENDING",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = RoadModerate
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    "$pendingCount",
+                    style = MaterialTheme.typography.headlineLarge,
+                    color = RoadModerate
+                )
             }
         }
     }
