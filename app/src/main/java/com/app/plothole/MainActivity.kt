@@ -59,7 +59,7 @@ import androidx.work.WorkManager
 import com.app.plothole.service.TelemetryService
 import com.app.plothole.sync.SyncWorker
 import com.app.plothole.ui.TelemetryViewModel
-import com.app.plothole.ui.icons.CloudSync
+import com.app.plothole.ui.icons.CloudSynced
 import com.app.plothole.ui.icons.PlotHoleIcons
 import com.app.plothole.ui.icons.Settings
 import com.app.plothole.ui.navigation.DashboardRoute
@@ -178,6 +178,8 @@ class MainActivity : ComponentActivity() {
 
                     composable<InspectorRoute> {
                         TelemetryInspector(
+                            totalEventsCount = uiState.totalEventsCount,
+                            pendingSyncs = uiState.pendingSyncs,
                             events = uiState.recentEvents,
                             onClose = { navController.popBackStack() }
                         )
@@ -227,9 +229,11 @@ class MainActivity : ComponentActivity() {
             .addOnFailureListener { exception ->
                 if (exception is ResolvableApiException) {
                     try {
-                        val intentSenderRequest = IntentSenderRequest.Builder(exception.resolution).build()
+                        val intentSenderRequest =
+                            IntentSenderRequest.Builder(exception.resolution).build()
                         resolutionLauncher.launch(intentSenderRequest)
-                    } catch (_: IntentSender.SendIntentException) {}
+                    } catch (_: IntentSender.SendIntentException) {
+                    }
                 }
             }
     }
@@ -252,7 +256,8 @@ class MainActivity : ComponentActivity() {
     // --- WORKMANAGER DELTA SYNC ---
 
     private fun scheduleDeltaSync() {
-        val constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+        val constraints =
+            Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
         val periodicSyncRequest = PeriodicWorkRequestBuilder<SyncWorker>(15, TimeUnit.MINUTES)
             .setConstraints(constraints).build()
         WorkManager.getInstance(this).enqueueUniquePeriodicWork(
@@ -261,7 +266,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun triggerImmediateSync() {
-        val constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+        val constraints =
+            Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
         val oneTimeSyncRequest = OneTimeWorkRequestBuilder<SyncWorker>()
             .setConstraints(constraints).build()
         WorkManager.getInstance(this).enqueue(oneTimeSyncRequest)
@@ -334,7 +340,7 @@ fun FleetDashboard(
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     IconButton(onClick = onOpenInspector) {
                         Icon(
-                            imageVector = PlotHoleIcons.CloudSync,
+                            imageVector = PlotHoleIcons.CloudSynced,
                             contentDescription = "Data Inspector",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(32.dp)
@@ -374,7 +380,11 @@ fun FleetDashboard(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
-                    Text("CURRENT ROAD STATE", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                    Text(
+                        "CURRENT ROAD STATE",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextSecondary
+                    )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(riText, style = MaterialTheme.typography.headlineLarge, color = riColor)
                 }
