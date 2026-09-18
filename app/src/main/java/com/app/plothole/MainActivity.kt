@@ -1,11 +1,13 @@
 package com.app.plothole
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.IntentSender
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Looper
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -13,8 +15,13 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -57,6 +64,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import com.app.plothole.service.TelemetryService
+import com.app.plothole.service.TelemetryState
 import com.app.plothole.sync.SyncWorker
 import com.app.plothole.ui.TelemetryViewModel
 import com.app.plothole.ui.icons.CloudSynced
@@ -75,7 +83,9 @@ import com.app.plothole.ui.theme.RoadSmooth
 import com.app.plothole.ui.theme.TextSecondary
 import com.app.plothole.utils.OtaUpdater
 import com.google.android.gms.common.api.ResolvableApiException
+import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
+import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.LocationSettingsRequest
 import com.google.android.gms.location.Priority
@@ -85,6 +95,8 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: TelemetryViewModel by viewModels()
     private lateinit var otaUpdater: OtaUpdater
+
+    private lateinit var standbyLocationCallback: LocationCallback
 
     private val requestPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -113,6 +125,18 @@ class MainActivity : ComponentActivity() {
         scheduleDeltaSync()
 
         val currentVersion = BuildConfig.VERSION_NAME
+
+        standbyLocationCallback = object : LocationCallback() {
+            override fun onLocationResult(locationResult: LocationResult) {
+                if (!TelemetryState.isTracking.value) { // Only update if service isn't active
+                    for (location in locationResult.locations) {
+                        if (location.latitude != 0.0 && location.longitude != 0.0) {
+                            TelemetryState.hasGpsLock.value = true
+                        }
+                    }
+                }
+            }
+        }
 
         setContent {
             PlotHoleTheme {
@@ -190,6 +214,7 @@ class MainActivity : ComponentActivity() {
                             currentVersion = currentVersion,
                             otaUpdater = otaUpdater,
                             uiState = uiState,
+                            dbSize = viewModel.getDatabaseSizeFormatted(),
                             onUpdateAlias = { newAlias -> viewModel.updateDeviceAlias(newAlias) },
                             onClearData = { viewModel.clearDatabase() },
                             onForceSync = { triggerImmediateSync() },
@@ -199,6 +224,35 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    @SuppressLint("MissingPermission")
+    override fun onResume() {
+        super.onResume()
+        viewModel.startStandbySensors()
+
+        // If permissions are already granted, start searching for GPS immediately on launch
+        if (ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.ACCESS_FINE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
+        ) {
+            val locationRequest =
+                LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 2000).build()
+            LocationServices.getFusedLocationProviderClient(this)
+                .requestLocationUpdates(
+                    locationRequest,
+                    standbyLocationCallback,
+                    Looper.getMainLooper()
+                )
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        viewModel.stopStandbySensors()
+        LocationServices.getFusedLocationProviderClient(this)
+            .removeLocationUpdates(standbyLocationCallback)
     }
 
     // --- PERMISSIONS & HARDWARE ROUTING ---
@@ -330,7 +384,7 @@ fun FleetDashboard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    StatusDot(active = hasGpsLock, label = "GPS")
+                    StatusDot(active = hasGpsLock, isTracking = isTracking, label = "GPS")
                     if (pendingSyncs > 0) {
                         Text(
                             text = "$pendingSyncs",
@@ -420,13 +474,23 @@ fun FleetDashboard(
 }
 
 @Composable
-fun StatusDot(active: Boolean, label: String) {
+fun StatusDot(active: Boolean, isTracking: Boolean, label: String) {
+    val infiniteTransition = rememberInfiniteTransition()
+    val alpha by infiniteTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = if (isTracking && active) 0.2f else 1f, // Blinks if tracking & locked
+        animationSpec = infiniteRepeatable(
+            animation = tween(800),
+            repeatMode = RepeatMode.Reverse
+        )
+    )
+
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(
             modifier = Modifier
                 .size(10.dp)
                 .clip(CircleShape)
-                .background(if (active) RoadSmooth else RoadModerate)
+                .background((if (active) RoadSmooth else RoadModerate).copy(alpha = alpha))
         )
         Spacer(modifier = Modifier.width(6.dp))
         Text(

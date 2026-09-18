@@ -1,5 +1,6 @@
 package com.app.plothole.ui.screens
 
+import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -34,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.app.plothole.ui.TelemetryUiState
@@ -55,15 +57,16 @@ fun SettingsScreen(
     currentVersion: String,
     otaUpdater: OtaUpdater,
     uiState: TelemetryUiState,
+    dbSize: String,
     onUpdateAlias: (String) -> Unit,
     onClearData: () -> Unit,
     onForceSync: () -> Unit,
     onClose: () -> Unit
 ) {
+    val context = LocalContext.current
     var updateAvailable by remember { mutableStateOf<Pair<String, String>?>(null) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
-
     var showAliasDialog by remember { mutableStateOf(false) }
     var showClearDialog by remember { mutableStateOf(false) }
     var tempAliasText by remember { mutableStateOf("") }
@@ -119,8 +122,14 @@ fun SettingsScreen(
             SettingsItem(
                 icon = PlotHoleIcons.MobileSensorHigh,
                 headline = "Hardware Diagnostics",
-                supportingText = if (uiState.hasGpsLock) "GPS Locked • Streaming live data" else "Searching for GPS...",
-                onClick = { /* Could expand/collapse in future */ }
+                supportingText = when {
+                    uiState.isTracking && uiState.hasGpsLock -> "GPS Locked • Actively tracking road states"
+                    !uiState.isTracking && uiState.hasGpsLock -> "GPS Locked • Tracking is OFF"
+                    else -> "Searching for GPS..."
+                },
+                onClick = {
+
+                }
             )
             // Flat inline metrics matching the indented style
             Row(
@@ -139,8 +148,8 @@ fun SettingsScreen(
             SettingsItem(
                 icon = PlotHoleIcons.Database,
                 headline = "Local Database",
-                supportingText = "${uiState.totalEventsCount} total logs stored",
-                onClick = { /* Informational */ }
+                supportingText = "${uiState.totalEventsCount} logs • $dbSize occupied locally",
+                onClick = { }
             )
             SettingsItem(
                 icon = PlotHoleIcons.Sync,
@@ -180,9 +189,16 @@ fun SettingsScreen(
                             isCheckingUpdate = true
                             coroutineScope.launch {
                                 val latest =
-                                    otaUpdater.checkForLatestRelease("YOUR_GITHUB_NAME", "PlotHole")
+                                    otaUpdater.checkForLatestRelease("anuyashkoli", "PlotHole")
                                 if (latest != null && latest.first != "v$currentVersion") {
                                     updateAvailable = latest
+                                } else {
+                                    // Trigger Toast if up to date
+                                    Toast.makeText(
+                                        context,
+                                        "App is already up-to-date.",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
                                 }
                                 isCheckingUpdate = false
                             }
