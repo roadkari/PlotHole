@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -15,6 +16,8 @@ import android.os.IBinder
 import android.os.Looper
 import androidx.core.app.NotificationCompat
 import com.app.plothole.DeviceConfig
+import com.app.plothole.MainActivity
+import com.app.plothole.R
 import com.app.plothole.data.AppDatabase
 import com.app.plothole.data.RoadEvent
 import com.app.plothole.engine.AiEngine
@@ -155,7 +158,6 @@ class TelemetryService : Service(), SensorEventListener {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    // --- Notification Boilerplate ---
     private fun createNotificationChannel() {
         val channel = NotificationChannel(
             CHANNEL_ID, "Telemetry Service", NotificationManager.IMPORTANCE_LOW
@@ -165,12 +167,41 @@ class TelemetryService : Service(), SensorEventListener {
     }
 
     private fun createNotification(): Notification {
-        // NOTE: Replace android.R.drawable.ic_dialog_map with your own app icon later
+        // 1. Intent to open MainActivity when the notification body is clicked
+        val openAppIntent = Intent(this, MainActivity::class.java).apply {
+            // Ensures clicking the notification resumes the app instead of launching a new duplicate instance
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val openAppPendingIntent = PendingIntent.getActivity(
+            this,
+            0,
+            openAppIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        // 2. Intent for the "Stop Tracking" action button
+        val stopIntent = Intent(this, TelemetryService::class.java).apply {
+            action = "STOP_SERVICE"
+        }
+        val stopPendingIntent = PendingIntent.getService(
+            this,
+            1, // Must be different from the request code above
+            stopIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_CANCEL_CURRENT
+        )
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("PlotHole Telemetry")
             .setContentText("Actively monitoring road states...")
-            .setSmallIcon(android.R.drawable.ic_dialog_map)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setSmallIcon(R.drawable.plothole_monochrome) // Using your new XML icon
+            .setContentIntent(openAppPendingIntent)       // Binds the click-to-open intent
+            .addAction(
+                0, // You can pass 0 for no icon next to the button text, or use a drawable
+                "Stop Tracking",
+                stopPendingIntent
+            ) // Adds the Stop button
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC) // Ensures it shows fully on the lock screen
+            .setPriority(NotificationCompat.PRIORITY_LOW) // Keeps it silent but visible
             .setOngoing(true)
             .build()
     }
