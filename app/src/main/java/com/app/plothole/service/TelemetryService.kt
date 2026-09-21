@@ -32,6 +32,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+@Serializable
+data class SensorSnapshot(
+    val x: List<Float>,
+    val y: List<Float>,
+    val z: List<Float>
+)
 
 class TelemetryService : Service(), SensorEventListener {
 
@@ -43,6 +52,9 @@ class TelemetryService : Service(), SensorEventListener {
     private lateinit var fusedLocationClient: FusedLocationProviderClient
 
     private var isModelReady = false
+    private val xBuffer = FloatArray(50)
+
+    private val yBuffer = FloatArray(50)
     private val zBuffer = FloatArray(50)
     private var bufferIndex = 0
 
@@ -111,27 +123,54 @@ class TelemetryService : Service(), SensorEventListener {
         if (!isModelReady || !TelemetryState.hasGpsLock.value || event == null) return
 
         if (event.sensor.type == Sensor.TYPE_LINEAR_ACCELERATION) {
+            val x = event.values[0]
+            val y = event.values[1]
+            val z = event.values[2]
 
-            TelemetryState.accelX.value = event.values[0]
-            TelemetryState.accelY.value = event.values[1]
-            TelemetryState.accelZ.value = event.values[2]
+            // Update UI State
+            TelemetryState.accelX.value = x
+            TelemetryState.accelY.value = y
+            TelemetryState.accelZ.value = z
 
-            zBuffer[bufferIndex] = event.values[2]
+            // Buffer the data
+            xBuffer[bufferIndex] = x
+            yBuffer[bufferIndex] = y
+            zBuffer[bufferIndex] = z
             bufferIndex++
 
             if (bufferIndex == 50) {
                 val speed = TelemetryState.speedKmh.value
-                val predictedClass = AiEngine.predict(zBuffer, speed)
 
+                // C++ Inference (Still lightning fast, Z-axis only)
+                val predictedClass = AiEngine.predict(zBuffer, speed)
                 TelemetryState.riClass.value = predictedClass
+
+                // Kotlin Native Math (Calculating stats for the database)
+                val zMean = zBuffer.average().toFloat()
+                val zVariance = zBuffer.map { (it - zMean) * (it - zMean) }.average().toFloat()
+
+                // Zero-Overhead JSON Serialization
+                val snapshot = SensorSnapshot(xBuffer.toList(), yBuffer.toList(), zBuffer.toList())
+                val jsonPayload = Json.encodeToString(snapshot)
+
+                // Save to Database
                 val h3HexId = AiEngine.getH3Hexagon(currentLat, currentLng, 14)
-                saveEventToDatabase(predictedClass, speed, h3HexId)
+                saveEventToDatabase(predictedClass, speed, h3HexId, zMean, zVariance, jsonPayload)
+
+                // Reset buffer
                 bufferIndex = 0
             }
         }
     }
 
-    private fun saveEventToDatabase(riClass: Int, speed: Float, hexId: String) {
+    private fun saveEventToDatabase(
+        riClass: Int,
+        speed: Float,
+        hexId: String,
+        zMean: Float,
+        zVariance: Float,
+        jsonPayload: String
+    ) {
         serviceScope.launch {
             val event = RoadEvent(
                 timestamp = System.currentTimeMillis(),
@@ -140,7 +179,11 @@ class TelemetryService : Service(), SensorEventListener {
                 riClass = riClass,
                 syncStatus = 0,
                 deviceId = deviceId,
-                deviceAlias = deviceAlias
+                deviceAlias = deviceAlias,
+
+                zMean = zMean,
+                zVariance = zVariance,
+                rawSensorSnapshot = jsonPayload
             )
             database.roadEventDao().insertEvent(event)
         }

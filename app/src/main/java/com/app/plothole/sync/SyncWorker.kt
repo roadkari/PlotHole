@@ -38,6 +38,7 @@ class SyncWorker(
         if (pendingEvents.isEmpty()) return Result.success()
 
         // 1. Map Kotlin variables to PostgreSQL columns
+        // 1. Map Kotlin variables to PostgreSQL columns
         val jsonArray = JSONArray()
         for (event in pendingEvents) {
             val item = JSONObject().apply {
@@ -47,7 +48,11 @@ class SyncWorker(
                 put("h3_hexagon_id", event.h3HexagonId)
                 put("speed_kmh", event.speedKmh)
                 put("ri_class", event.riClass)
-                // Note: We don't send the local Room 'id'. Supabase will generate its own.
+
+                put("z_mean", event.zMean)
+                put("z_variance", event.zVariance)
+
+                put("raw_sensor_snapshot", JSONObject(event.rawSensorSnapshot))
             }
             jsonArray.put(item)
         }

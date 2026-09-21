@@ -7,10 +7,13 @@ import androidx.room.PrimaryKey
 data class RoadEvent(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val timestamp: Long,
-    val h3HexagonId: String, // We'll populate this in Step 4
+    val h3HexagonId: String,
     val speedKmh: Float,
     val riClass: Int,
-    val syncStatus: Int = 0, // 0 = PENDING, 1 = SYNCED
+    val syncStatus: Int = 0,
     val deviceId: String,
-    val deviceAlias: String
+    val deviceAlias: String,
+    val zMean: Float,
+    val zVariance: Float,
+    val rawSensorSnapshot: String
 )
