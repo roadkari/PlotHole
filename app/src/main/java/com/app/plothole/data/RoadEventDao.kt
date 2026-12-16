@@ -11,15 +11,18 @@ interface RoadEventDao {
     @Insert
     suspend fun insertEvent(event: RoadEvent)
 
-    // For the Delta Sync WorkManager to grab pending data
-    @Query("SELECT * FROM road_events WHERE syncStatus = 0")
-    suspend fun getPendingEvents(): List<RoadEvent>
+    @Query("SELECT * FROM road_events WHERE syncStatus = 0 ORDER BY timestamp ASC LIMIT :limit")
+    suspend fun getPendingEventsBatch(limit: Int = 100): List<RoadEvent>
 
-    // For updating status after a successful sync
+    @Query("UPDATE road_events SET syncStatus = 1 WHERE id IN (:ids)")
+    suspend fun markEventsSynced(ids: List<Long>)
+
+    @Query("DELETE FROM road_events WHERE id IN (:ids)")
+    suspend fun deleteEventsByIds(ids: List<Long>)
+
     @Update
     suspend fun updateEvents(events: List<RoadEvent>)
 
-    // Optional: Keep the DB lean by deleting old synced events
     @Query("DELETE FROM road_events WHERE syncStatus = 1")
     suspend fun deleteSyncedEvents()
 
@@ -27,7 +30,7 @@ interface RoadEventDao {
     fun getPendingCountFlow(): Flow<Int>
 
     @Query("SELECT * FROM road_events ORDER BY timestamp DESC LIMIT 100")
-    fun getRecentEventsFlow(): kotlinx.coroutines.flow.Flow<List<RoadEvent>>
+    fun getRecentEventsFlow(): Flow<List<RoadEvent>>
 
     @Query("SELECT COUNT(*) FROM road_events")
     fun getTotalCountFlow(): Flow<Int>

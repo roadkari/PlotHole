@@ -15,5 +15,6 @@ data class RoadEvent(
     val deviceAlias: String,
     val zMean: Float,
     val zVariance: Float,
-    val rawSensorSnapshot: String
+    val rawSensorSnapshot: String,
+    val gpsAccuracyM: Float
 )
