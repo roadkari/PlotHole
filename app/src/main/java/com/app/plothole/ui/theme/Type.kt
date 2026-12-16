@@ -37,3 +37,37 @@ val Typography = Typography(
         letterSpacing = 2.sp
     )
 )
+
+object TelemetryTextStyles {
+    // Compact speedometer used when 3D Advanced Mode is active on shorter screens
+    val speedCompact = TextStyle(
+        fontFamily = FontFamily.Default,
+        fontWeight = FontWeight.Bold,
+        fontSize = 72.sp,
+        lineHeight = 76.sp,
+        letterSpacing = (-1.2).sp
+    )
+
+    // Dashboard numeric readout values (+00.474)
+    val axisReadout = TextStyle(
+        fontFamily = FontFamily.Monospace,
+        fontWeight = FontWeight.Bold,
+        fontSize = 16.sp,
+        lineHeight = 20.sp
+    )
+
+    // Axis card caption (X-AXIS, Y-AXIS, Z-AXIS)
+    val axisLabel = TextStyle(
+        fontFamily = FontFamily.Default,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 11.sp,
+        letterSpacing = 1.2.sp
+    )
+
+    // 3D Canvas axis tags (X, Y, Z)
+    val canvasAxisLabel = TextStyle(
+        fontFamily = FontFamily.Default,
+        fontWeight = FontWeight.Bold,
+        fontSize = 13.sp
+    )
+}
