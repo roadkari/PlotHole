@@ -1,6 +1,8 @@
 package com.app.plothole.ui.screens
 
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -19,6 +21,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -41,14 +44,17 @@ import androidx.compose.ui.unit.dp
 import com.app.plothole.ui.TelemetryUiState
 import com.app.plothole.ui.icons.APKInstall
 import com.app.plothole.ui.icons.ArrowBack
-import com.app.plothole.ui.icons.CloudOff
+import com.app.plothole.ui.icons.CloudSynced
 import com.app.plothole.ui.icons.Database
+import com.app.plothole.ui.icons.Mobile
 import com.app.plothole.ui.icons.MobileSensorHigh
 import com.app.plothole.ui.icons.PlotHoleIcons
-import com.app.plothole.ui.icons.Profile
 import com.app.plothole.ui.icons.Sync
 import com.app.plothole.ui.theme.TextSecondary
+import com.app.plothole.utils.OtaDownloadState
 import com.app.plothole.utils.OtaUpdater
+import com.example.test.DeleteForever
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -60,6 +66,7 @@ fun SettingsScreen(
     dbSize: String,
     onUpdateAlias: (String) -> Unit,
     onClearData: () -> Unit,
+    onPruneSynced: () -> Unit,
     onForceSync: () -> Unit,
     onClose: () -> Unit
 ) {
@@ -70,6 +77,35 @@ fun SettingsScreen(
     var showAliasDialog by remember { mutableStateOf(false) }
     var showClearDialog by remember { mutableStateOf(false) }
     var tempAliasText by remember { mutableStateOf("") }
+
+    var showPruneDialog by remember { mutableStateOf(false) }
+    var otaState by remember { mutableStateOf<OtaDownloadState>(OtaDownloadState.Idle) }
+    var downloadJob by remember { mutableStateOf<Job?>(null) }
+    val syncedCount = (uiState.totalEventsCount - uiState.pendingSyncs).coerceAtLeast(0)
+
+    fun startOtaDownload(apkUrl: String, version: String) {
+        downloadJob?.cancel()
+        downloadJob = coroutineScope.launch {
+            otaUpdater.downloadAndObserve(apkUrl, version).collect { state ->
+                otaState = state
+            }
+        }
+    }
+
+    val installPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        val pending = updateAvailable
+        if (pending != null && otaUpdater.canInstallPackages()) {
+            startOtaDownload(pending.second, pending.first)
+        } else if (pending != null) {
+            Toast.makeText(
+                context,
+                "Allow installing unknown apps to update PlotHole.",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -108,7 +144,7 @@ fun SettingsScreen(
 
             // --- SECTION: PROFILE ---
             SettingsItem(
-                icon = PlotHoleIcons.Profile,
+                icon = PlotHoleIcons.Mobile,
                 headline = "Device Alias",
                 supportingText = uiState.deviceAlias,
                 onClick = {
@@ -156,7 +192,19 @@ fun SettingsScreen(
                 onClick = onForceSync
             )
             SettingsItem(
-                icon = PlotHoleIcons.CloudOff,
+                icon = PlotHoleIcons.CloudSynced,
+                headline = "Prune Synced Logs",
+                supportingText = if (syncedCount > 0) {
+                    "$syncedCount synced logs can be safely freed"
+                } else {
+                    "No synced logs to clear"
+                },
+                onClick = {
+                    if (syncedCount > 0) showPruneDialog = true
+                }
+            )
+            SettingsItem(
+                icon = PlotHoleIcons.DeleteForever,
                 headline = "Wipe Local Data",
                 supportingText = "Permanently delete unsynced device logs",
                 onClick = { showClearDialog = true },
@@ -165,44 +213,102 @@ fun SettingsScreen(
             SettingsDivider()
 
             // --- SECTION: UPDATES ---
-            if (updateAvailable != null) {
-                SettingsItem(
-                    icon = PlotHoleIcons.APKInstall,
-                    headline = "Update Available: ${updateAvailable!!.first}",
-                    supportingText = "Tap to download and install",
-                    onClick = {
-                        otaUpdater.downloadAndInstall(
-                            updateAvailable!!.second,
-                            updateAvailable!!.first
+            when (val state = otaState) {
+                is OtaDownloadState.Downloading -> {
+                    val progressText = if (state.progress != null && state.totalBytes > 0L) {
+                        val pct = (state.progress * 100).toInt()
+                        val dlMb = state.downloadedBytes / (1024.0 * 1024.0)
+                        val totMb = state.totalBytes / (1024.0 * 1024.0)
+                        "%d%% • %.1f / %.1f MB".format(pct, dlMb, totMb)
+                    } else {
+                        "Starting download..."
+                    }
+
+                    SettingsItem(
+                        icon = PlotHoleIcons.APKInstall,
+                        headline = "Downloading ${updateAvailable?.first.orEmpty()}",
+                        supportingText = progressText,
+                        onClick = { }
+                    )
+                    if (state.progress != null) {
+                        LinearProgressIndicator(
+                            progress = { state.progress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 76.dp, end = 24.dp, bottom = 20.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.surfaceVariant
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 76.dp, end = 24.dp, bottom = 20.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.surfaceVariant
                         )
                     }
-                )
-            } else {
-                SettingsItem(
-                    icon = PlotHoleIcons.APKInstall,
-                    headline = "App Version",
-                    supportingText = if (isCheckingUpdate) "Checking GitHub..." else "$currentVersion • Tap to check for updates",
-                    onClick = {
-                        if (!isCheckingUpdate) {
-                            isCheckingUpdate = true
-                            coroutineScope.launch {
-                                val latest =
-                                    otaUpdater.checkForLatestRelease("anuyashkoli", "PlotHole")
-                                if (latest != null && latest.first != "v$currentVersion") {
-                                    updateAvailable = latest
+                }
+
+                is OtaDownloadState.ReadyToInstall -> {
+                    SettingsItem(
+                        icon = PlotHoleIcons.APKInstall,
+                        headline = "Update Ready: ${updateAvailable?.first.orEmpty()}",
+                        supportingText = "Download complete • Tap to install",
+                        onClick = { otaUpdater.installApk(state.apkFile) }
+                    )
+                }
+
+                else -> {
+                    val available = updateAvailable
+                    if (available != null) {
+                        val errorHint = (state as? OtaDownloadState.Failed)?.message
+                        SettingsItem(
+                            icon = PlotHoleIcons.APKInstall,
+                            headline = "Update Available: ${available.first}",
+                            supportingText = errorHint?.let { "$it • Tap to retry" }
+                                ?: "Tap to download and install",
+                            onClick = {
+                                if (otaUpdater.canInstallPackages()) {
+                                    startOtaDownload(available.second, available.first)
                                 } else {
-                                    // Trigger Toast if up to date
-                                    Toast.makeText(
-                                        context,
-                                        "App is already up-to-date.",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
+                                    installPermissionLauncher.launch(otaUpdater.createUnknownSourcesIntent())
                                 }
-                                isCheckingUpdate = false
                             }
-                        }
+                        )
+                    } else {
+                        SettingsItem(
+                            icon = PlotHoleIcons.APKInstall,
+                            headline = "App Version",
+                            supportingText = if (isCheckingUpdate) {
+                                "Checking GitHub..."
+                            } else {
+                                "$currentVersion • Tap to check for updates"
+                            },
+                            onClick = {
+                                if (!isCheckingUpdate) {
+                                    isCheckingUpdate = true
+                                    coroutineScope.launch {
+                                        val latest = otaUpdater.checkForLatestRelease(
+                                            "anuyashkoli",
+                                            "PlotHole"
+                                        )
+                                        if (latest != null && latest.first != "v$currentVersion") {
+                                            updateAvailable = latest
+                                        } else {
+                                            Toast.makeText(
+                                                context,
+                                                "App is already up-to-date.",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                        isCheckingUpdate = false
+                                    }
+                                }
+                            }
+                        )
                     }
-                )
+                }
             }
         }
     }
@@ -260,6 +366,26 @@ fun SettingsScreen(
                         "CANCEL",
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+        )
+    }
+    if (showPruneDialog) {
+        AlertDialog(
+            onDismissRequest = { showPruneDialog = false },
+            title = { Text("Prune Synced Logs?") },
+            text = {
+                Text("Remove $syncedCount already-synced logs to free local storage. Unsynced logs will be kept safely.")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onPruneSynced()
+                    showPruneDialog = false
+                }) { Text("PRUNE") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPruneDialog = false }) {
+                    Text("CANCEL", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         )

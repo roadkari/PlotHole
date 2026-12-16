@@ -26,6 +26,7 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
 
     // 1. Instant Alias State
     private val _deviceAlias = MutableStateFlow(DeviceConfig.getDeviceAlias(application))
+    private val _isAdvancedMode = MutableStateFlow(DeviceConfig.isAdvancedMode(application))
 
     private val sensorManager =
         application.getSystemService(Context.SENSOR_SERVICE) as SensorManager
@@ -42,7 +43,8 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
         TelemetryState.accelX,
         TelemetryState.accelY,
         TelemetryState.accelZ,
-        _deviceAlias // Bind the new alias flow
+        _deviceAlias, // Bind the new alias flow
+        _isAdvancedMode
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         TelemetryUiState(
@@ -56,7 +58,8 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
             accelX = values[7] as Float,
             accelY = values[8] as Float,
             accelZ = values[9] as Float,
-            deviceAlias = values[10] as String
+            deviceAlias = values[10] as String,
+            isAdvancedMode = values[11] as Boolean
         )
     }.stateIn(
         scope = viewModelScope,
@@ -112,5 +115,16 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setTrackingStatus(isTracking: Boolean) {
         TelemetryState.isTracking.value = isTracking
+    }
+
+    fun setAdvancedMode(enabled: Boolean) {
+        DeviceConfig.setAdvancedMode(getApplication(), enabled)
+        _isAdvancedMode.value = enabled
+    }
+
+    fun pruneSyncedEvents() {
+        viewModelScope.launch(Dispatchers.IO) {
+            roadEventDao.deleteSyncedEvents()
+        }
     }
 }

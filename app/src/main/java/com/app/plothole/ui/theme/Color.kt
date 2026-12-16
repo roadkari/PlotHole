@@ -14,3 +14,10 @@ val RoadSmooth = Color(0xFF4CAF50)          // Green  (RI: 0)
 val RoadModerate = Color(0xFFFFC107)        // Yellow (RI: 1)
 val RoadRough = Color(0xFFFF9800)           // Orange (RI: 2)
 val RoadSevere = Color(0xFFF44336)          // Red    (RI: 3)
+
+// 3D Telemetry Axis & Visualizer Tokens
+val AxisXColor = RoadSevere                    // Red   (X-Axis)
+val AxisYColor = RoadSmooth                    // Green (Y-Axis)
+val AxisZColor = DashboardPrimary              // Blue  (Z-Axis)
+val VisualizerGridLine = Color(0x14FFFFFF)     // Subtle 8% white perspective grid
+val VisualizerResultantDot = DashboardOnPrimary
