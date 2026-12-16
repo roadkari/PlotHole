@@ -15,16 +15,23 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -34,8 +41,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -52,6 +61,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -70,7 +80,10 @@ import com.app.plothole.service.TelemetryService
 import com.app.plothole.service.TelemetryState
 import com.app.plothole.sync.SyncWorker
 import com.app.plothole.ui.TelemetryViewModel
+import com.app.plothole.ui.components.TelemetryAxisVisualizer
 import com.app.plothole.ui.icons.Database
+import com.app.plothole.ui.icons.MobileSensorHigh
+import com.app.plothole.ui.icons.MobileSensorLow
 import com.app.plothole.ui.icons.PlotHoleIcons
 import com.app.plothole.ui.icons.Settings
 import com.app.plothole.ui.icons.Speed
@@ -80,11 +93,15 @@ import com.app.plothole.ui.navigation.InspectorRoute
 import com.app.plothole.ui.navigation.SettingsRoute
 import com.app.plothole.ui.screens.SettingsScreen
 import com.app.plothole.ui.screens.TelemetryInspector
+import com.app.plothole.ui.theme.AxisXColor
+import com.app.plothole.ui.theme.AxisYColor
+import com.app.plothole.ui.theme.AxisZColor
 import com.app.plothole.ui.theme.PlotHoleTheme
 import com.app.plothole.ui.theme.RoadModerate
 import com.app.plothole.ui.theme.RoadRough
 import com.app.plothole.ui.theme.RoadSevere
 import com.app.plothole.ui.theme.RoadSmooth
+import com.app.plothole.ui.theme.TelemetryTextStyles
 import com.app.plothole.ui.theme.TextSecondary
 import com.app.plothole.utils.OtaUpdater
 import com.google.android.gms.common.api.ResolvableApiException
@@ -195,6 +212,11 @@ class MainActivity : ComponentActivity() {
                             speed = uiState.speed,
                             riClass = uiState.riClass,
                             pendingSyncs = uiState.pendingSyncs,
+                            isAdvancedMode = uiState.isAdvancedMode,
+                            accelX = uiState.accelX,
+                            accelY = uiState.accelY,
+                            accelZ = uiState.accelZ,
+                            onToggleAdvancedMode = { viewModel.setAdvancedMode(!uiState.isAdvancedMode) },
                             onToggleTracking = {
                                 val willTrack = !uiState.isTracking
                                 if (willTrack) checkPermissionsAndStart() else stopTelemetryService()
@@ -222,6 +244,7 @@ class MainActivity : ComponentActivity() {
                             dbSize = viewModel.getDatabaseSizeFormatted(),
                             onUpdateAlias = { newAlias -> viewModel.updateDeviceAlias(newAlias) },
                             onClearData = { viewModel.clearDatabase() },
+                            onPruneSynced = { viewModel.pruneSyncedEvents() },
                             onForceSync = { triggerImmediateSync() },
                             onClose = { navController.popBackStack() }
                         )
@@ -351,9 +374,14 @@ fun FleetDashboard(
     speed: Float,
     riClass: Int,
     pendingSyncs: Int,
+    isAdvancedMode: Boolean,
+    accelX: Float,
+    accelY: Float,
+    accelZ: Float,
     onToggleTracking: () -> Unit,
     onOpenInspector: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onToggleAdvancedMode: () -> Unit
 ) {
     val riColor = when (riClass) {
         0 -> RoadSmooth
@@ -383,6 +411,22 @@ fun FleetDashboard(
                     )
                 },
                 actions = {
+                    IconButton(onClick = onToggleAdvancedMode) {
+                        Icon(
+                            imageVector = if (isAdvancedMode) {
+                                PlotHoleIcons.MobileSensorHigh
+                            } else {
+                                PlotHoleIcons.MobileSensorLow
+                            },
+                            contentDescription = "Toggle 3D Axis View",
+                            tint = if (isAdvancedMode) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
                     IconButton(onClick = onOpenInspector) {
                         // Using Database icon to match the Settings screen design language
                         Icon(
@@ -443,55 +487,141 @@ fun FleetDashboard(
                 Spacer(modifier = Modifier.height(16.dp))
             }
 
-            // --- Center Content: Speed & Road State ---
-            Column(
-                modifier = Modifier.weight(1f),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
+            // --- Center Content: Speed, 3D Visualizer & Road State ---
+            BoxWithConstraints(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
             ) {
-                // Speedometer
-                Text(
-                    text = "%.1f".format(speed),
-                    style = MaterialTheme.typography.displayLarge,
-                    color = MaterialTheme.colorScheme.onBackground
+                val isCompact = maxHeight < 560.dp
+
+                val topGap by animateDpAsState(
+                    targetValue = when {
+                        !isAdvancedMode -> 48.dp
+                        isCompact -> 8.dp
+                        else -> 16.dp
+                    },
+                    label = "topGap"
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = PlotHoleIcons.Speed,
-                        contentDescription = null,
-                        tint = TextSecondary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("km/h", style = MaterialTheme.typography.titleLarge, color = TextSecondary)
-                }
+                val visualizerHeight by animateDpAsState(
+                    targetValue = if (isCompact) 144.dp else 190.dp,
+                    label = "visualizerHeight"
+                )
+                val roadCardVertPadding by animateDpAsState(
+                    targetValue = if (isAdvancedMode && isCompact) 14.dp else 24.dp,
+                    label = "roadCardVertPadding"
+                )
+                val itemGap by animateDpAsState(
+                    targetValue = if (isCompact) 10.dp else 16.dp,
+                    label = "itemGap"
+                )
 
-                Spacer(modifier = Modifier.height(48.dp))
-
-                // Road State Panel (Flat architecture)
-                Box(
+                Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .background(riColor.copy(alpha = 0.15f), RoundedCornerShape(16.dp))
-                        .padding(vertical = 24.dp),
-                    contentAlignment = Alignment.Center
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = "CURRENT ROAD STATE",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = riColor.copy(alpha = 0.8f),
-                            letterSpacing = 2.sp
+                    // Speedometer
+                    Text(
+                        text = "%.1f".format(speed),
+                        style = if (isAdvancedMode && isCompact) {
+                            TelemetryTextStyles.speedCompact
+                        } else {
+                            MaterialTheme.typography.displayLarge
+                        },
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = PlotHoleIcons.Speed,
+                            contentDescription = null,
+                            tint = TextSecondary,
+                            modifier = Modifier.size(20.dp)
                         )
-                        Spacer(modifier = Modifier.height(8.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = riText,
-                            style = MaterialTheme.typography.headlineLarge,
-                            color = riColor
+                            text = "km/h",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = TextSecondary
                         )
+                    }
+
+                    Spacer(modifier = Modifier.height(topGap))
+
+                    // 3D Perspective Axis Visualizer
+                    AnimatedVisibility(
+                        visible = isAdvancedMode,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
+                    ) {
+                        Column {
+                            TelemetryAxisVisualizer(
+                                accelX = accelX,
+                                accelY = accelY,
+                                accelZ = accelZ,
+                                modifier = Modifier.height(visualizerHeight)
+                            )
+                            Spacer(modifier = Modifier.height(itemGap))
+                        }
+                    }
+
+                    // Road State Panel
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(riColor.copy(alpha = 0.15f), RoundedCornerShape(16.dp))
+                            .padding(vertical = roadCardVertPadding),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = "CURRENT ROAD STATE",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = riColor.copy(alpha = 0.8f),
+                                letterSpacing = 2.sp
+                            )
+                            Spacer(modifier = Modifier.height(if (isAdvancedMode && isCompact) 4.dp else 8.dp))
+                            Text(
+                                text = riText,
+                                style = MaterialTheme.typography.headlineLarge,
+                                color = riColor
+                            )
+                        }
+                    }
+
+                    // Color-Coded Axis Numerical Readouts (same smooth animation)
+                    AnimatedVisibility(
+                        visible = isAdvancedMode,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
+                    ) {
+                        Column {
+                            Spacer(modifier = Modifier.height(itemGap))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(
+                                        MaterialTheme.colorScheme.surface,
+                                        RoundedCornerShape(16.dp)
+                                    )
+                                    .padding(
+                                        horizontal = 20.dp,
+                                        vertical = if (isCompact) 10.dp else 14.dp
+                                    ),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                DashboardAxisReadout("X", accelX, AxisXColor)
+                                DashboardAxisReadout("Y", accelY, AxisYColor)
+                                DashboardAxisReadout("Z", accelZ, AxisZColor)
+                            }
+                        }
                     }
                 }
             }
+
+            Spacer(modifier = Modifier.height(12.dp))
 
             // --- Bottom Action (Anchored) ---
             Button(
@@ -515,6 +645,27 @@ fun FleetDashboard(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun DashboardAxisReadout(
+    axis: String,
+    value: Float,
+    axisColor: Color
+) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            text = "$axis-AXIS",
+            style = TelemetryTextStyles.axisLabel,
+            color = axisColor.copy(alpha = 0.78f)
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = "%+07.3f".format(value),
+            style = TelemetryTextStyles.axisReadout,
+            color = axisColor
+        )
     }
 }
 

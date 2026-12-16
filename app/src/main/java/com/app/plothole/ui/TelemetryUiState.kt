@@ -13,5 +13,6 @@ data class TelemetryUiState(
     val accelX: Float = 0f,
     val accelY: Float = 0f,
     val accelZ: Float = 0f,
-    val deviceAlias: String = ""
+    val deviceAlias: String = "",
+    val isAdvancedMode: Boolean = false
 )

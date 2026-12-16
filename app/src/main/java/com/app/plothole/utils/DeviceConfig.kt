@@ -45,4 +45,14 @@ object DeviceConfig {
         val prefs = context.getSharedPreferences("plothole_prefs", Context.MODE_PRIVATE)
         prefs.edit { putString("device_alias", newAlias) }
     }
+
+    fun isAdvancedMode(context: Context): Boolean {
+        val prefs = context.getSharedPreferences("plothole_prefs", Context.MODE_PRIVATE)
+        return prefs.getBoolean("advanced_mode", false)
+    }
+
+    fun setAdvancedMode(context: Context, enabled: Boolean) {
+        val prefs = context.getSharedPreferences("plothole_prefs", Context.MODE_PRIVATE)
+        prefs.edit { putBoolean("advanced_mode", enabled) }
+    }
 }
