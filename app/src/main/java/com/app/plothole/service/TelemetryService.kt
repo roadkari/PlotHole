@@ -69,10 +69,22 @@ class TelemetryService : Service(), SensorEventListener {
 
     companion object {
         const val MAX_GPS_ACCURACY_M = 20.0f
+        const val MIN_SPEED_KMH = 5.0f
+        private const val SENSOR_PERIOD_US = 10_000          // 100 Hz HAL request
+        private const val TARGET_PERIOD_NS = 10_000_000L     // Exact 10 ms (100 Hz) grid
+        private const val MAX_SENSOR_GAP_NS = 100_000_000L   // Reset buffer on >100 ms stall
+        private const val WINDOW_SIZE = 50
+        private const val WINDOW_STRIDE = 25                 // 50% overlap (4.0 Hz cadence)
     }
 
     private var currentAccuracyM = Float.MAX_VALUE
     private var lastEventTimestampMs = 0L
+    private var hasPrevSample = false
+    private var prevTimestampNs = 0L
+    private var prevX = 0f
+    private var prevY = 0f
+    private var prevZ = 0f
+    private var nextSampleTimeNs = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -104,7 +116,7 @@ class TelemetryService : Service(), SensorEventListener {
         val locationRequest = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1000).build()
         fusedLocationClient.requestLocationUpdates(locationRequest, locationCallback, Looper.getMainLooper())
         linearAccelSensor?.let {
-            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_FASTEST)
+            sensorManager.registerListener(this, it, SENSOR_PERIOD_US)
         }
 
         return START_STICKY
@@ -129,6 +141,7 @@ class TelemetryService : Service(), SensorEventListener {
                 } else {
                     currentAccuracyM = Float.MAX_VALUE
                     TelemetryState.hasGpsLock.value = false
+                    resetResampler()
                 }
             }
         }
@@ -136,58 +149,101 @@ class TelemetryService : Service(), SensorEventListener {
 
     override fun onSensorChanged(event: SensorEvent?) {
         if (!isModelReady || !TelemetryState.hasGpsLock.value || event == null) return
+        if (event.sensor.type != Sensor.TYPE_LINEAR_ACCELERATION) return
 
-        if (event.sensor.type == Sensor.TYPE_LINEAR_ACCELERATION) {
-            val x = event.values[0]
-            val y = event.values[1]
-            val z = event.values[2]
+        val x = event.values[0]
+        val y = event.values[1]
+        val z = event.values[2]
 
-            // Update UI State
-            TelemetryState.accelX.value = x
-            TelemetryState.accelY.value = y
-            TelemetryState.accelZ.value = z
+        // Keep live UI diagnostics responsive even while stopped
+        TelemetryState.accelX.value = x
+        TelemetryState.accelY.value = y
+        TelemetryState.accelZ.value = z
 
-            // Buffer the data
-            xBuffer[bufferIndex] = x
-            yBuffer[bufferIndex] = y
-            zBuffer[bufferIndex] = z
-            bufferIndex++
-
-            if (bufferIndex == 50) {
-                val speed = TelemetryState.speedKmh.value
-                val predictedClass = AiEngine.predict(zBuffer, speed)
-
-                val zMean = zBuffer.average().toFloat()
-                val zVariance = zBuffer.map { (it - zMean) * (it - zMean) }.average().toFloat()
-                val h3HexId = AiEngine.getH3Hexagon(currentLat, currentLng, 14)
-
-                // Producer sentinel & quality guards
-                val isValidEvent = predictedClass in 0..3 &&
-                        h3HexId != "INVALID_H3" &&
-                        h3HexId.length == 15 &&
-                        zMean.isFinite() &&
-                        zVariance.isFinite() &&
-                        currentAccuracyM <= MAX_GPS_ACCURACY_M
-
-                if (isValidEvent) {
-                    TelemetryState.riClass.value = predictedClass
-                    val snapshot =
-                        SensorSnapshot(xBuffer.toList(), yBuffer.toList(), zBuffer.toList())
-                    val jsonPayload = Json.encodeToString(snapshot)
-                    saveEventToDatabase(
-                        riClass = predictedClass,
-                        speed = speed,
-                        hexId = h3HexId,
-                        zMean = zMean,
-                        zVariance = zVariance,
-                        jsonPayload = jsonPayload,
-                        gpsAccuracyM = currentAccuracyM
-                    )
-                }
-
-                bufferIndex = 0
-            }
+        // Stationary Red-Light Guard: pause inference & clear partial buffers below 5 km/h
+        val speed = TelemetryState.speedKmh.value
+        if (speed < MIN_SPEED_KMH) {
+            resetResampler()
+            return
         }
+
+        val ts = event.timestamp
+        if (!hasPrevSample || ts <= prevTimestampNs || (ts - prevTimestampNs) > MAX_SENSOR_GAP_NS) {
+            resetResampler()
+            hasPrevSample = true
+            prevTimestampNs = ts
+            prevX = x
+            prevY = y
+            prevZ = z
+            nextSampleTimeNs = ts + TARGET_PERIOD_NS
+            pushResampledSample(x, y, z, speed)
+            return
+        }
+
+        val dt = (ts - prevTimestampNs).toFloat()
+        while (nextSampleTimeNs <= ts) {
+            val alpha = (nextSampleTimeNs - prevTimestampNs).toFloat() / dt
+            val rx = prevX + alpha * (x - prevX)
+            val ry = prevY + alpha * (y - prevY)
+            val rz = prevZ + alpha * (z - prevZ)
+            pushResampledSample(rx, ry, rz, speed)
+            nextSampleTimeNs += TARGET_PERIOD_NS
+        }
+
+        prevTimestampNs = ts
+        prevX = x
+        prevY = y
+        prevZ = z
+    }
+
+    private fun pushResampledSample(x: Float, y: Float, z: Float, speed: Float) {
+        xBuffer[bufferIndex] = x
+        yBuffer[bufferIndex] = y
+        zBuffer[bufferIndex] = z
+        bufferIndex++
+
+        if (bufferIndex == WINDOW_SIZE) {
+            // 1. C++ Inference (Z-axis only, velocity-normalized in native-lib.cpp)
+            val predictedClass = AiEngine.predict(zBuffer, speed)
+
+            // 2. Raw unnormalized Z stats for Room / Supabase (CONTRACTS.md Section B.2)
+            val zMean = zBuffer.average().toFloat()
+            val zVariance = zBuffer.map { (it - zMean) * (it - zMean) }.average().toFloat()
+            val h3HexId = AiEngine.getH3Hexagon(currentLat, currentLng, 14)
+
+            val isValidEvent = predictedClass in 0..3 &&
+                    h3HexId != "INVALID_H3" &&
+                    h3HexId.length == 15 &&
+                    zMean.isFinite() &&
+                    zVariance.isFinite() &&
+                    currentAccuracyM <= MAX_GPS_ACCURACY_M
+
+            if (isValidEvent) {
+                TelemetryState.riClass.value = predictedClass
+                val snapshot = SensorSnapshot(xBuffer.toList(), yBuffer.toList(), zBuffer.toList())
+                val jsonPayload = Json.encodeToString(snapshot)
+                saveEventToDatabase(
+                    riClass = predictedClass,
+                    speed = speed,
+                    hexId = h3HexId,
+                    zMean = zMean,
+                    zVariance = zVariance,
+                    jsonPayload = jsonPayload,
+                    gpsAccuracyM = currentAccuracyM
+                )
+            }
+
+            // 3. 50% overlap: shift trailing 25 samples to the front
+            System.arraycopy(xBuffer, WINDOW_STRIDE, xBuffer, 0, WINDOW_STRIDE)
+            System.arraycopy(yBuffer, WINDOW_STRIDE, yBuffer, 0, WINDOW_STRIDE)
+            System.arraycopy(zBuffer, WINDOW_STRIDE, zBuffer, 0, WINDOW_STRIDE)
+            bufferIndex = WINDOW_STRIDE
+        }
+    }
+
+    private fun resetResampler() {
+        hasPrevSample = false
+        bufferIndex = 0
     }
 
     private fun saveEventToDatabase(
@@ -232,6 +288,7 @@ class TelemetryService : Service(), SensorEventListener {
         currentAccuracyM = Float.MAX_VALUE
         fusedLocationClient.removeLocationUpdates(locationCallback)
         sensorManager.unregisterListener(this)
+        resetResampler()
         serviceScope.cancel()
     }
 
