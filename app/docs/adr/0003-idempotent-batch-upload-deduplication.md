@@ -1,44 +1,45 @@
 # ADR-0003: Idempotent Batch Upserts and Serialized SyncWorker Execution
 
-- **Status:** Proposed (Action Required)
-- **Date:** 2026-12-15
-- **Scope:** Android (`SyncWorker`, `MainActivity`), Supabase (`public.road_events`)
+- **Status:** Accepted & Implemented
+- **Date:** 2026-12-15 (Implemented 2026-12-16)
+- **Scope:** Android (`SyncWorker`, `MainActivity`, `RoadEventDao`), Supabase (`public.road_events`)
 
 ## Context
 
 Production inspection of hex `8e608d07556a267` revealed exact duplicate rows with identical
 `timestamp`, `speed_kmh`, and `ri_class` separated by ~103 primary-key IDs (e.g., IDs `54117`/
-`54220` at `1795682724333`). Two defects in `SyncWorker` / `MainActivity` cause this:
+`54220` at `1795682724333`). Two defects caused this:
 
-1. `triggerImmediateSync()` enqueues anonymous `OneTimeWorkRequest`s that run concurrently with
-   `PlotHolePeriodicSync` (or repeated manual taps), allowing two workers to read the same
-   `syncStatus = 0` rows before either marks them `syncStatus = 1`.
-2. `SyncWorker` sends all pending rows in one unbounded plain `POST` (`Prefer: return=minimal`). If
-   OkHttp hits its 10 s read timeout after Supabase commits, `Result.retry()` re-inserts the entire
-   batch.
+1. `triggerImmediateSync()` enqueued anonymous `OneTimeWorkRequest`s that ran concurrently with
+   `PlotHolePeriodicSync`, allowing two workers to read the same `syncStatus = 0` rows
+   simultaneously.
+2. `SyncWorker` sent all pending rows in one unbounded plain `POST` with a 10 s timeout,
+   re-inserting the full batch on post-commit timeout retries.
 
 ## Decision
 
-Enforce end-to-end idempotency across Supabase and Android:
+Enforce end-to-end idempotency using `(device_id, timestamp)` (immutable UUID rather than mutable
+`device_alias`):
 
-1. **Supabase:** Add `UNIQUE (device_alias, "timestamp")` on `public.road_events` (after
-   deduplicating existing rows).
+1. **Supabase:** Purged legacy duplicates and added `uq_road_events_device_ts`
+   (`UNIQUE (device_id, "timestamp")`) plus `gps_accuracy_m real`.
 2. **Android (`SyncWorker`):**
-    - Post to `${BuildConfig.SUPABASE_URL}?on_conflict=device_alias,timestamp` with
-      `Prefer: resolution=ignore-duplicates,return=minimal`.
-    - Upload pending rows in bounded chunks (100–250 rows/request), marking each chunk
-      `syncStatus = 1` upon HTTP `2xx`.
-    - Deduplicate `(deviceAlias, timestamp)` in-memory per chunk before encoding.
-3. **Android (`MainActivity`):** Serialize immediate syncs via
-   `WorkManager.enqueueUniqueWork("PlotHoleImmediateSync", ExistingWorkPolicy.KEEP, ...)` (or unify
-   periodic + immediate sync behind a single mutex/unique work chain).
+    - Guard `doWork()` with a process-wide `Mutex.tryLock()` so periodic and immediate workers never
+      overlap.
+    - Fetch pending rows in bounded `100`-row chunks (`getPendingEventsBatch(100)`), purge
+      invalid/sentinel rows (`deleteEventsByIds`), and deduplicate `(deviceId, timestamp)` in-memory
+      per chunk.
+    - Post to `${BuildConfig.SUPABASE_URL}?on_conflict=device_id,timestamp` with
+      `Prefer: resolution=ignore-duplicates,return=minimal`, 30 s read/write timeouts, and
+      `.use { }` response closing.
+    - Commit `markEventsSynced(ids)` immediately per chunk upon HTTP `2xx`.
+3. **Android (`MainActivity`):** Enqueue immediate syncs via
+   `WorkManager.enqueueUniqueWork("PlotHoleImmediateSync", ExistingWorkPolicy.KEEP, ...)`.
 
 ## Consequences
 
-- **Positive:** Retries, app restarts, and concurrent sync triggers become strictly idempotent;
-  partial chunk progress survives flaky mobile networks; eliminates skewed averages in
-  `view_average_road_state`.
-- **Negative / Trade-off:** Requires one-time deduplication of existing production rows in Supabase
-  before creating the `UNIQUE` index, and requires fleet operators not to reuse the exact same
-  `device_alias` on two devices running simultaneously (future hardening may migrate the constraint
-  to `(device_id, timestamp)`).
+- **Positive:** Retries, manual force-sync taps, and periodic triggers are strictly idempotent;
+  partial batch progress survives flaky cellular connections; eliminates duplicate-row skew in
+  `view_average_road_state`; survives device renames without breaking key uniqueness.
+- **Negative / Trade-off:** Requires strictly monotonic per-device timestamps
+  (`max(nowMs, lastEventTsMs + 1)`), now enforced inside `TelemetrySignalProcessor`.
