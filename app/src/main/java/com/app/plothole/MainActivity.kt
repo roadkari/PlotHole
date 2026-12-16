@@ -61,6 +61,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
@@ -332,7 +333,11 @@ class MainActivity : ComponentActivity() {
             Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
         val oneTimeSyncRequest = OneTimeWorkRequestBuilder<SyncWorker>()
             .setConstraints(constraints).build()
-        WorkManager.getInstance(this).enqueue(oneTimeSyncRequest)
+        WorkManager.getInstance(this).enqueueUniqueWork(
+            "PlotHoleImmediateSync",
+            ExistingWorkPolicy.KEEP,
+            oneTimeSyncRequest
+        )
     }
 }
 

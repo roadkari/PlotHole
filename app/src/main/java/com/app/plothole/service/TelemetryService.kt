@@ -67,6 +67,13 @@ class TelemetryService : Service(), SensorEventListener {
 
     private lateinit var deviceAlias: String
 
+    companion object {
+        const val MAX_GPS_ACCURACY_M = 20.0f
+    }
+
+    private var currentAccuracyM = Float.MAX_VALUE
+    private var lastEventTimestampMs = 0L
+
     override fun onCreate() {
         super.onCreate()
         database = AppDatabase.getDatabase(this)
@@ -106,14 +113,22 @@ class TelemetryService : Service(), SensorEventListener {
     private val locationCallback = object : LocationCallback() {
         override fun onLocationResult(locationResult: LocationResult) {
             for (location in locationResult.locations) {
-                currentLat = location.latitude
-                currentLng = location.longitude
-                
-                if (currentLat != 0.0 && currentLng != 0.0) {
+                val hasValidCoords = location.latitude != 0.0 && location.longitude != 0.0
+                val hasGoodAccuracy =
+                    location.hasAccuracy() && location.accuracy <= MAX_GPS_ACCURACY_M
+
+                if (hasValidCoords && hasGoodAccuracy) {
+                    currentLat = location.latitude
+                    currentLng = location.longitude
+                    currentAccuracyM = location.accuracy
                     TelemetryState.hasGpsLock.value = true
-                }
-                if (location.hasSpeed()) {
-                    TelemetryState.speedKmh.value = location.speed * 3.6f
+
+                    if (location.hasSpeed()) {
+                        TelemetryState.speedKmh.value = location.speed * 3.6f
+                    }
+                } else {
+                    currentAccuracyM = Float.MAX_VALUE
+                    TelemetryState.hasGpsLock.value = false
                 }
             }
         }
@@ -140,24 +155,36 @@ class TelemetryService : Service(), SensorEventListener {
 
             if (bufferIndex == 50) {
                 val speed = TelemetryState.speedKmh.value
-
-                // C++ Inference (Still lightning fast, Z-axis only)
                 val predictedClass = AiEngine.predict(zBuffer, speed)
-                TelemetryState.riClass.value = predictedClass
 
-                // Kotlin Native Math (Calculating stats for the database)
                 val zMean = zBuffer.average().toFloat()
                 val zVariance = zBuffer.map { (it - zMean) * (it - zMean) }.average().toFloat()
-
-                // Zero-Overhead JSON Serialization
-                val snapshot = SensorSnapshot(xBuffer.toList(), yBuffer.toList(), zBuffer.toList())
-                val jsonPayload = Json.encodeToString(snapshot)
-
-                // Save to Database
                 val h3HexId = AiEngine.getH3Hexagon(currentLat, currentLng, 14)
-                saveEventToDatabase(predictedClass, speed, h3HexId, zMean, zVariance, jsonPayload)
 
-                // Reset buffer
+                // Producer sentinel & quality guards
+                val isValidEvent = predictedClass in 0..3 &&
+                        h3HexId != "INVALID_H3" &&
+                        h3HexId.length == 15 &&
+                        zMean.isFinite() &&
+                        zVariance.isFinite() &&
+                        currentAccuracyM <= MAX_GPS_ACCURACY_M
+
+                if (isValidEvent) {
+                    TelemetryState.riClass.value = predictedClass
+                    val snapshot =
+                        SensorSnapshot(xBuffer.toList(), yBuffer.toList(), zBuffer.toList())
+                    val jsonPayload = Json.encodeToString(snapshot)
+                    saveEventToDatabase(
+                        riClass = predictedClass,
+                        speed = speed,
+                        hexId = h3HexId,
+                        zMean = zMean,
+                        zVariance = zVariance,
+                        jsonPayload = jsonPayload,
+                        gpsAccuracyM = currentAccuracyM
+                    )
+                }
+
                 bufferIndex = 0
             }
         }
@@ -169,21 +196,26 @@ class TelemetryService : Service(), SensorEventListener {
         hexId: String,
         zMean: Float,
         zVariance: Float,
-        jsonPayload: String
+        jsonPayload: String,
+        gpsAccuracyM: Float
     ) {
+        val now = System.currentTimeMillis()
+        val monotonicTimestamp = if (now > lastEventTimestampMs) now else lastEventTimestampMs + 1
+        lastEventTimestampMs = monotonicTimestamp
+
         serviceScope.launch {
             val event = RoadEvent(
-                timestamp = System.currentTimeMillis(),
+                timestamp = monotonicTimestamp,
                 h3HexagonId = hexId,
                 speedKmh = speed,
                 riClass = riClass,
                 syncStatus = 0,
                 deviceId = deviceId,
                 deviceAlias = deviceAlias,
-
                 zMean = zMean,
                 zVariance = zVariance,
-                rawSensorSnapshot = jsonPayload
+                rawSensorSnapshot = jsonPayload,
+                gpsAccuracyM = gpsAccuracyM
             )
             database.roadEventDao().insertEvent(event)
         }
@@ -196,7 +228,8 @@ class TelemetryService : Service(), SensorEventListener {
         TelemetryState.isTracking.value = false
         TelemetryState.hasGpsLock.value = false
         TelemetryState.speedKmh.value = 0.0f
-        
+
+        currentAccuracyM = Float.MAX_VALUE
         fusedLocationClient.removeLocationUpdates(locationCallback)
         sensorManager.unregisterListener(this)
         serviceScope.cancel()
