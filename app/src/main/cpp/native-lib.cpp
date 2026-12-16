@@ -20,6 +20,8 @@
 
 std::unique_ptr<Ort::Env> g_ortEnv;
 std::unique_ptr<Ort::Session> g_session;
+std::string g_inputName;
+std::string g_outputName;
 
 // --- Signal Processing Helpers ---
 
@@ -75,9 +77,17 @@ Java_com_app_plothole_engine_AiEngine_initModel(JNIEnv* env, jobject /* this */,
         sessionOptions.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
 
         g_session = std::make_unique<Ort::Session>(*g_ortEnv, modelData.data(), length, sessionOptions);
+
+        Ort::AllocatorWithDefaultOptions allocator;
+        auto input_name_ptr = g_session->GetInputNameAllocated(0, allocator);
+        auto output_name_ptr = g_session->GetOutputNameAllocated(0, allocator);
+        g_inputName = input_name_ptr.get();
+        g_outputName = output_name_ptr.get();
+
         return JNI_TRUE;
     } catch (const Ort::Exception& e) {
         LOGE("ONNX Exception: %s", e.what());
+        g_session.reset();
         return JNI_FALSE;
     }
 }
@@ -94,11 +104,15 @@ Java_com_app_plothole_engine_AiEngine_predict(JNIEnv* env, jobject /* this */, j
     std::vector<float> z_data(raw_ptr, raw_ptr + length);
     env->ReleaseFloatArrayElements(raw_vibration, raw_ptr, JNI_ABORT);
 
-    // 2. Feature Extraction (Convert 50 raw samples into 3 statistical features)
+    // 2. Feature Extraction + Velocity Normalization (50 km/h reference, 1.0 km/h parity floor)
     float mean = calculateMean(z_data);
-    float norm_variance = calculateVariance(z_data, mean);
-    float norm_rms = calculateRMS(z_data);
+    float raw_variance = calculateVariance(z_data, mean);
+    float raw_rms = calculateRMS(z_data);
     float entropy = calculateEntropy(z_data);
+
+    float norm_scalar = 50.0f / std::max(current_speed_kmh, 1.0f);
+    float norm_rms = raw_rms * norm_scalar;
+    float norm_variance = raw_variance * (norm_scalar * norm_scalar);
 
     // 3. Package the 3 features into the tensor shape [1, 3]
     std::vector<float> input_values = {norm_rms, norm_variance, entropy};
@@ -108,11 +122,8 @@ Java_com_app_plothole_engine_AiEngine_predict(JNIEnv* env, jobject /* this */, j
     Ort::Value input_tensor = Ort::Value::CreateTensor<float>(
             memory_info, input_values.data(), input_values.size(), input_shape.data(), input_shape.size());
 
-    Ort::AllocatorWithDefaultOptions allocator;
-    auto input_name_ptr = g_session->GetInputNameAllocated(0, allocator);
-    auto output_name_ptr = g_session->GetOutputNameAllocated(0, allocator);
-    const char* input_names[] = {input_name_ptr.get()};
-    const char* output_names[] = {output_name_ptr.get()};
+    const char *input_names[] = {g_inputName.c_str()};
+    const char *output_names[] = {g_outputName.c_str()};
 
     try {
         // 4. Execute Inference
