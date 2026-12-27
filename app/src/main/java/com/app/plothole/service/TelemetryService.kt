@@ -33,6 +33,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -40,15 +41,19 @@ import kotlinx.serialization.json.Json
 data class SensorSnapshot(
     val x: List<Float>,
     val y: List<Float>,
-    val z: List<Float>
+    val z: List<Float>,
+    @SerialName("gravity_unit") val gravityUnit: List<Float>
 )
 
 class TelemetryService : Service(), SensorEventListener {
 
     companion object {
         private const val CHANNEL_ID = "TelemetryChannel"
-        private const val SENSOR_PERIOD_US = 10_000 // 100 Hz HAL request
+        private const val SENSOR_PERIOD_US = 10_000   // 100 Hz linear acceleration
+        private const val GRAVITY_PERIOD_US = 20_000  // 50 Hz gravity orientation tracking
     }
+
+    private var gravitySensor: Sensor? = null
 
     private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private lateinit var database: AppDatabase
@@ -70,6 +75,7 @@ class TelemetryService : Service(), SensorEventListener {
 
         sensorManager = getSystemService(SENSOR_SERVICE) as SensorManager
         linearAccelSensor = sensorManager.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
+        gravitySensor = sensorManager.getDefaultSensor(Sensor.TYPE_GRAVITY)
         fusedLocationClient = LocationServices.getFusedLocationProviderClient(this)
         deviceId = DeviceConfig.getDeviceId(this)
         deviceAlias = DeviceConfig.getDeviceAlias(this)
@@ -96,6 +102,9 @@ class TelemetryService : Service(), SensorEventListener {
         )
         linearAccelSensor?.let {
             sensorManager.registerListener(this, it, SENSOR_PERIOD_US)
+        }
+        gravitySensor?.let {
+            sensorManager.registerListener(this, it, GRAVITY_PERIOD_US)
         }
 
         return START_STICKY
@@ -128,7 +137,12 @@ class TelemetryService : Service(), SensorEventListener {
                     if (h3HexId == "INVALID_H3" || h3HexId.length != 15) continue
 
                     val jsonPayload = Json.encodeToString(
-                        SensorSnapshot(win.x.toList(), win.y.toList(), win.z.toList())
+                        SensorSnapshot(
+                            x = win.x.toList(),
+                            y = win.y.toList(),
+                            z = win.z.toList(),
+                            gravityUnit = win.gravityUnit.toList()
+                        )
                     )
                     saveEventToDatabase(
                         timestampMs = win.wallTimestampMs,
@@ -146,8 +160,15 @@ class TelemetryService : Service(), SensorEventListener {
     }
 
     override fun onSensorChanged(event: SensorEvent?) {
-        if (!isModelReady || event == null) return
-        if (event.sensor.type != Sensor.TYPE_LINEAR_ACCELERATION) return
+        if (event == null) return
+
+        if (event.sensor.type == Sensor.TYPE_GRAVITY) {
+            val (gx, gy, gz) = event.values
+            processor.onGravitySample(gx, gy, gz)
+            return
+        }
+
+        if (!isModelReady || event.sensor.type != Sensor.TYPE_LINEAR_ACCELERATION) return
 
         val (x, y, z) = event.values
 
@@ -162,7 +183,7 @@ class TelemetryService : Service(), SensorEventListener {
             z = z,
             nowMonoNs = SystemClock.elapsedRealtimeNanos(),
             nowWallMs = System.currentTimeMillis(),
-            predictClass = { zWindow, speed -> AiEngine.predict(zWindow, speed) }
+            predictClass = { verticalWindow, speed -> AiEngine.predict(verticalWindow, speed) }
         )
 
         TelemetryState.hasGpsLock.value = processor.hasValidGpsLock

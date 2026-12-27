@@ -5,6 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.sqrt
 
 class TelemetrySignalProcessorTest {
 
@@ -165,5 +166,164 @@ class TelemetrySignalProcessorTest {
         )
         assertFalse(processor.hasValidGpsLock)
         assertTrue(anchored.isEmpty())
+    }
+
+    @Test
+    fun projectsVerticalAccelerationWhenMountedUprightAndCancelsBraking() {
+        val processor = TelemetrySignalProcessor()
+        val t0Ns = 1_000L * msToNs
+        val wall0 = 1_700_000_000_000L
+
+        // Upright dash stand: +Y points upward toward sky, +Z points along braking axis
+        processor.onGravitySample(0.0f, 9.81f, 0.0f)
+        processor.onLocationFix(GeoFix(t0Ns, 19.0000, 73.0000, speedKmh = 45.0f, accuracyM = 5.0f))
+
+        var capturedWaveform: FloatArray? = null
+        var emittedWin: UnanchoredWindow? = null
+
+        for (i in 0 until 50) {
+            val tsNs = t0Ns + i * 10L * msToNs
+            val roadBump = if (i % 2 == 0) 2.0f else -2.0f
+            val out = processor.onAccelerometerSample(
+                sensorTimestampNs = tsNs,
+                x = 1.5f,          // Cornering (horizontal -> must cancel)
+                y = roadBump,      // True vertical road bump
+                z = -6.0f,         // Hard braking (horizontal -> must cancel)
+                nowMonoNs = tsNs,
+                nowWallMs = wall0 + i * 10L,
+                predictClass = { wf, _ ->
+                    capturedWaveform = wf.copyOf()
+                    2
+                }
+            )
+            if (out.isNotEmpty()) emittedWin = out.last()
+        }
+
+        assertTrue(capturedWaveform != null)
+        assertTrue(emittedWin != null)
+
+        // ONNX waveform matches pure vertical Y bumps (zero braking/cornering leakage)
+        for (i in 0 until 50) {
+            val expected = if (i % 2 == 0) 2.0f else -2.0f
+            assertEquals(expected, capturedWaveform!![i], 1e-4f)
+        }
+
+        // z_mean and z_variance align to a_vertical (mean = 0, var = 4.0), NOT raw z (-6.0)
+        assertEquals(0.0f, emittedWin!!.zMean, 1e-4f)
+        assertEquals(4.0f, emittedWin!!.zVariance, 1e-4f)
+        assertArrayEquals(floatArrayOf(0.0f, 1.0f, 0.0f), emittedWin!!.gravityUnit, 1e-4f)
+    }
+
+    @Test
+    fun flipsSignCorrectlyWhenLyingFlatScreenDown() {
+        val processor = TelemetrySignalProcessor()
+        val t0Ns = 1_000L * msToNs
+        val wall0 = 1_700_000_000_000L
+
+        // Screen-down flat mount: TYPE_GRAVITY points along -Z
+        processor.onGravitySample(0.0f, 0.0f, -9.81f)
+        processor.onLocationFix(GeoFix(t0Ns, 19.0000, 73.0000, speedKmh = 40.0f, accuracyM = 4.0f))
+
+        var capturedWaveform: FloatArray? = null
+        var emittedWin: UnanchoredWindow? = null
+
+        for (i in 0 until 50) {
+            val tsNs = t0Ns + i * 10L * msToNs
+            val out = processor.onAccelerometerSample(
+                sensorTimestampNs = tsNs,
+                x = 0.0f,
+                y = 0.0f,
+                z = -3.0f, // Upward bump reads negative on screen-down Z
+                nowMonoNs = tsNs,
+                nowWallMs = wall0 + i * 10L,
+                predictClass = { wf, _ ->
+                    capturedWaveform = wf.copyOf()
+                    1
+                }
+            )
+            if (out.isNotEmpty()) emittedWin = out.last()
+        }
+
+        assertEquals(3.0f, capturedWaveform!![0], 1e-4f)
+        assertEquals(3.0f, emittedWin!!.zMean, 1e-4f)
+        assertEquals(0.0f, emittedWin!!.zVariance, 1e-4f)
+        assertArrayEquals(floatArrayOf(0.0f, 0.0f, -1.0f), emittedWin!!.gravityUnit, 1e-4f)
+    }
+
+    @Test
+    fun projects45DegreeTiltedMountAndCancelsPerpendicularBraking() {
+        val processor = TelemetrySignalProcessor()
+        val t0Ns = 1_000L * msToNs
+        val wall0 = 1_700_000_000_000L
+        val invSqrt2 = (1.0 / sqrt(2.0)).toFloat()
+
+        // 45-degree tilted mount: unit gravity = (0, 1/sqrt2, 1/sqrt2)
+        processor.onGravitySample(0.0f, 9.81f * invSqrt2, 9.81f * invSqrt2)
+        processor.onLocationFix(GeoFix(t0Ns, 19.0000, 73.0000, speedKmh = 50.0f, accuracyM = 5.0f))
+
+        // Vertical bump = +2.0 along g_hat; horizontal braking = 4.0 along (0, -1/sqrt2, +1/sqrt2)
+        val ay = (2.0f - 4.0f) * invSqrt2
+        val az = (2.0f + 4.0f) * invSqrt2
+
+        var capturedWaveform: FloatArray? = null
+        var emittedWin: UnanchoredWindow? = null
+
+        for (i in 0 until 50) {
+            val tsNs = t0Ns + i * 10L * msToNs
+            val out = processor.onAccelerometerSample(
+                sensorTimestampNs = tsNs,
+                x = 0.0f,
+                y = ay,
+                z = az,
+                nowMonoNs = tsNs,
+                nowWallMs = wall0 + i * 10L,
+                predictClass = { wf, _ ->
+                    capturedWaveform = wf.copyOf()
+                    1
+                }
+            )
+            if (out.isNotEmpty()) emittedWin = out.last()
+        }
+
+        // Braking cancels completely; pure 2.0 m/s^2 vertical bump remains
+        assertEquals(2.0f, capturedWaveform!![0], 1e-4f)
+        assertEquals(2.0f, emittedWin!!.zMean, 1e-4f)
+        assertArrayEquals(floatArrayOf(0.0f, invSqrt2, invSqrt2), emittedWin!!.gravityUnit, 1e-4f)
+    }
+
+    @Test
+    fun fallsBackToRawZWhenGravityUnavailableOrInvalid() {
+        val processor = TelemetrySignalProcessor()
+        val t0Ns = 1_000L * msToNs
+        val wall0 = 1_700_000_000_000L
+
+        // Degenerate / non-finite gravity samples must be ignored, keeping default [0, 0, 1]
+        processor.onGravitySample(0.0f, 0.0f, 0.0f)
+        processor.onGravitySample(Float.NaN, 9.81f, 0.0f)
+        processor.onLocationFix(GeoFix(t0Ns, 19.0000, 73.0000, speedKmh = 50.0f, accuracyM = 5.0f))
+
+        var capturedWaveform: FloatArray? = null
+        var emittedWin: UnanchoredWindow? = null
+
+        for (i in 0 until 50) {
+            val tsNs = t0Ns + i * 10L * msToNs
+            val out = processor.onAccelerometerSample(
+                sensorTimestampNs = tsNs,
+                x = 5.0f,
+                y = 4.0f,
+                z = 1.25f,
+                nowMonoNs = tsNs,
+                nowWallMs = wall0 + i * 10L,
+                predictClass = { wf, _ ->
+                    capturedWaveform = wf.copyOf()
+                    0
+                }
+            )
+            if (out.isNotEmpty()) emittedWin = out.last()
+        }
+
+        assertEquals(1.25f, capturedWaveform!![0], 1e-4f)
+        assertEquals(1.25f, emittedWin!!.zMean, 1e-4f)
+        assertArrayEquals(floatArrayOf(0.0f, 0.0f, 1.0f), emittedWin!!.gravityUnit, 1e-4f)
     }
 }
