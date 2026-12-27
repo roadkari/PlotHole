@@ -1,6 +1,7 @@
 package com.app.plothole.service
 
 import kotlin.math.abs
+import kotlin.math.sqrt
 
 data class GeoFix(
     val elapsedRealtimeNanos: Long,
@@ -17,6 +18,7 @@ class UnanchoredWindow(
     val x: FloatArray,
     val y: FloatArray,
     val z: FloatArray,
+    val gravityUnit: FloatArray,
     val zMean: Float,
     val zVariance: Float
 )
@@ -31,6 +33,7 @@ class AnchoredWindow(
     val x: FloatArray,
     val y: FloatArray,
     val z: FloatArray,
+    val gravityUnit: FloatArray,
     val zMean: Float,
     val zVariance: Float
 )
@@ -40,6 +43,7 @@ class TelemetrySignalProcessor {
     companion object {
         const val MAX_GPS_ACCURACY_M = 20.0f
         const val MIN_SPEED_KMH = 5.0f
+        const val MIN_GRAVITY_NORM_MS2 = 1.0f
         const val TARGET_PERIOD_NS = 10_000_000L         // Exact 10 ms (100 Hz) grid
         const val MAX_SENSOR_GAP_NS = 100_000_000L       // Reset buffer on >100 ms stall
         const val WINDOW_SIZE = 50
@@ -54,7 +58,16 @@ class TelemetrySignalProcessor {
     private val xBuffer = FloatArray(WINDOW_SIZE)
     private val yBuffer = FloatArray(WINDOW_SIZE)
     private val zBuffer = FloatArray(WINDOW_SIZE)
+    private val verticalBuffer = FloatArray(WINDOW_SIZE)
+    private val gxBuffer = FloatArray(WINDOW_SIZE)
+    private val gyBuffer = FloatArray(WINDOW_SIZE)
+    private val gzBuffer = FloatArray(WINDOW_SIZE)
     private var bufferIndex = 0
+
+    // Unit gravity vector (defaults to flat screen-up [0, 0, 1] until TYPE_GRAVITY arrives)
+    private var unitGx = 0.0f
+    private var unitGy = 0.0f
+    private var unitGz = 1.0f
 
     private var latestFix: GeoFix? = null
     private val pendingWindows = ArrayDeque<UnanchoredWindow>(MAX_PENDING_WINDOWS)
@@ -82,6 +95,20 @@ class TelemetrySignalProcessor {
     fun resetResampler() {
         hasPrevSample = false
         bufferIndex = 0
+    }
+
+    /**
+     * Updates the unit gravity vector from Sensor.TYPE_GRAVITY (m/s^2).
+     * Retained across GPS dropouts/stops so the mount angle stays locked.
+     */
+    fun onGravitySample(gx: Float, gy: Float, gz: Float) {
+        if (!gx.isFinite() || !gy.isFinite() || !gz.isFinite()) return
+        val norm = sqrt((gx * gx + gy * gy + gz * gz).toDouble()).toFloat()
+        if (!norm.isFinite() || norm < MIN_GRAVITY_NORM_MS2) return
+
+        unitGx = gx / norm
+        unitGy = gy / norm
+        unitGz = gz / norm
     }
 
     fun onLocationFix(fix: GeoFix): List<AnchoredWindow> {
@@ -123,7 +150,7 @@ class TelemetrySignalProcessor {
         z: Float,
         nowMonoNs: Long,
         nowWallMs: Long,
-        predictClass: (zWindow: FloatArray, speedKmh: Float) -> Int
+        predictClass: (verticalWindow: FloatArray, speedKmh: Float) -> Int
     ): List<UnanchoredWindow> {
         val activeFix = latestFix ?: return emptyList()
 
@@ -201,19 +228,26 @@ class TelemetrySignalProcessor {
         sampleTimeNs: Long,
         nowMonoNs: Long,
         nowWallMs: Long,
-        predictClass: (zWindow: FloatArray, speedKmh: Float) -> Int
+        predictClass: (verticalWindow: FloatArray, speedKmh: Float) -> Int
     ): UnanchoredWindow? {
         xBuffer[bufferIndex] = x
         yBuffer[bufferIndex] = y
         zBuffer[bufferIndex] = z
+        gxBuffer[bufferIndex] = unitGx
+        gyBuffer[bufferIndex] = unitGy
+        gzBuffer[bufferIndex] = unitGz
+        // Earth-vertical projection: a_vertical = dot(a_linear, g / ||g||)
+        verticalBuffer[bufferIndex] = x * unitGx + y * unitGy + z * unitGz
         bufferIndex++
 
         if (bufferIndex < WINDOW_SIZE) return null
 
-        val predictedClass = predictClass(zBuffer, speed)
-        val zMean = zBuffer.average().toFloat()
+        val predictedClass = predictClass(verticalBuffer, speed)
+
+        // Align z_mean and z_variance to projected a_vertical (ML Guardrail 1)
+        val zMean = verticalBuffer.average().toFloat()
         var varSum = 0.0
-        for (v in zBuffer) {
+        for (v in verticalBuffer) {
             val diff = v - zMean
             varSum += diff * diff
         }
@@ -236,6 +270,7 @@ class TelemetrySignalProcessor {
                 x = xBuffer.copyOf(),
                 y = yBuffer.copyOf(),
                 z = zBuffer.copyOf(),
+                gravityUnit = computeMeanUnitGravity(),
                 zMean = zMean,
                 zVariance = zVariance
             )
@@ -250,9 +285,33 @@ class TelemetrySignalProcessor {
         System.arraycopy(xBuffer, WINDOW_STRIDE, xBuffer, 0, WINDOW_STRIDE)
         System.arraycopy(yBuffer, WINDOW_STRIDE, yBuffer, 0, WINDOW_STRIDE)
         System.arraycopy(zBuffer, WINDOW_STRIDE, zBuffer, 0, WINDOW_STRIDE)
+        System.arraycopy(verticalBuffer, WINDOW_STRIDE, verticalBuffer, 0, WINDOW_STRIDE)
+        System.arraycopy(gxBuffer, WINDOW_STRIDE, gxBuffer, 0, WINDOW_STRIDE)
+        System.arraycopy(gyBuffer, WINDOW_STRIDE, gyBuffer, 0, WINDOW_STRIDE)
+        System.arraycopy(gzBuffer, WINDOW_STRIDE, gzBuffer, 0, WINDOW_STRIDE)
         bufferIndex = WINDOW_STRIDE
 
         return emittedWindow
+    }
+
+    private fun computeMeanUnitGravity(): FloatArray {
+        var sx = 0.0
+        var sy = 0.0
+        var sz = 0.0
+        for (i in 0 until WINDOW_SIZE) {
+            sx += gxBuffer[i]
+            sy += gyBuffer[i]
+            sz += gzBuffer[i]
+        }
+        val norm = sqrt(sx * sx + sy * sy + sz * sz)
+        if (!norm.isFinite() || norm < 1e-3) {
+            return floatArrayOf(0.0f, 0.0f, 1.0f)
+        }
+        return floatArrayOf(
+            (sx / norm).toFloat(),
+            (sy / norm).toFloat(),
+            (sz / norm).toFloat()
+        )
     }
 
     private fun interpolateBracket(
@@ -294,6 +353,7 @@ class TelemetrySignalProcessor {
                     x = win.x,
                     y = win.y,
                     z = win.z,
+                    gravityUnit = win.gravityUnit,
                     zMean = win.zMean,
                     zVariance = win.zVariance
                 )
