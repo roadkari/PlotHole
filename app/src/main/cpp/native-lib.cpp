@@ -1,11 +1,11 @@
 #include "h3api.h"
 #include <jni.h>
+#include <array>
+#include <algorithm>
+#include <cmath>
+#include <memory>
 #include <string>
 #include <vector>
-#include <algorithm>
-#include <memory>
-#include <cmath>
-#include <numeric>
 #include <android/asset_manager.h>
 #include <android/asset_manager_jni.h>
 #include <android/log.h>
@@ -18,56 +18,113 @@
 #define LOG_TAG "PlotHole_Edge"
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
-std::unique_ptr<Ort::Env> g_ortEnv;
-std::unique_ptr<Ort::Session> g_session;
-std::string g_inputName;
-std::string g_outputName;
+namespace {
 
-// --- Signal Processing Helpers ---
+    constexpr int kWindowSize = 50;
+    constexpr int kNumClasses = 4;
 
-float calculateMean(const std::vector<float>& data) {
-    float sum = std::accumulate(data.begin(), data.end(), 0.0f);
-    return sum / static_cast<float>(data.size());
-}
+    std::unique_ptr<Ort::Env> g_ortEnv;
+    std::unique_ptr<Ort::Session> g_session;
+    std::string g_waveformInputName;
+    std::string g_speedInputName;
+    std::string g_outputName;
 
-float calculateVariance(const std::vector<float>& data, float mean) {
-    float var_sum = 0.0f;
-    for (float x : data) var_sum += (x - mean) * (x - mean);
-    return var_sum / static_cast<float>(data.size());
-}
+    bool runInference(
+            const std::array<float, kWindowSize> &waveform_data,
+            float current_speed_kmh,
+            std::array<float, kNumClasses> &out_logits) {
+        if (!g_session || !std::isfinite(current_speed_kmh)) return false;
+        for (float v: waveform_data) {
+            if (!std::isfinite(v)) return false;
+        }
 
-float calculateRMS(const std::vector<float>& data) {
-    float sq_sum = 0.0f;
-    for (float x : data) sq_sum += x * x;
-    return std::sqrt(sq_sum / static_cast<float>(data.size()));
-}
+        try {
+            std::array<float, kWindowSize> waveform_buf = waveform_data;
+            float speed_val = current_speed_kmh;
 
-float calculateEntropy(const std::vector<float>& data) {
-    float energy_sum = 0.0f;
-    for (float x : data) energy_sum += x * x;
-    if (energy_sum == 0.0f) return 0.0f;
+            std::array<int64_t, 3> waveform_shape = {1, 1, kWindowSize};
+            std::array<int64_t, 2> speed_shape = {1, 1};
 
-    float entropy = 0.0f;
-    for (float x : data) {
-        float p = (x * x) / energy_sum;
-        if (p > 0) entropy -= p * std::log(p);
+            Ort::MemoryInfo memory_info = Ort::MemoryInfo::CreateCpu(
+                    OrtArenaAllocator, OrtMemTypeDefault);
+
+            Ort::Value waveform_tensor = Ort::Value::CreateTensor<float>(
+                    memory_info,
+                    waveform_buf.data(),
+                    waveform_buf.size(),
+                    waveform_shape.data(),
+                    waveform_shape.size());
+
+            Ort::Value speed_tensor = Ort::Value::CreateTensor<float>(
+                    memory_info,
+                    &speed_val,
+                    1,
+                    speed_shape.data(),
+                    speed_shape.size());
+
+            const char *input_names[] = {
+                    g_waveformInputName.c_str(),
+                    g_speedInputName.c_str()
+            };
+            Ort::Value input_tensors[] = {
+                    std::move(waveform_tensor),
+                    std::move(speed_tensor)
+            };
+            const char *output_names[] = {g_outputName.c_str()};
+
+            std::vector<Ort::Value> output_tensors = g_session->Run(
+                    Ort::RunOptions{nullptr},
+                    input_names,
+                    input_tensors,
+                    2,
+                    output_names,
+                    1);
+
+            if (output_tensors.empty() || !output_tensors[0].IsTensor()) {
+                LOGE("ONNX returned empty or non-tensor output");
+                return false;
+            }
+
+            const auto shape_info = output_tensors[0].GetTensorTypeAndShapeInfo();
+            if (shape_info.GetElementCount() != kNumClasses) {
+                LOGE("Unexpected ONNX output element count: %zu", shape_info.GetElementCount());
+                return false;
+            }
+
+            const float *output_arr = output_tensors[0].GetTensorData<float>();
+            for (int i = 0; i < kNumClasses; ++i) {
+                if (!std::isfinite(output_arr[i])) {
+                    LOGE("Non-finite logit at index %d", i);
+                    return false;
+                }
+                out_logits[i] = output_arr[i];
+            }
+            return true;
+        } catch (const Ort::Exception &e) {
+            LOGE("ONNX Inference Exception: %s", e.what());
+            return false;
+        }
     }
-    return entropy;
-}
+
+}  // namespace
 
 // --- JNI Bridge ---
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_com_app_plothole_engine_AiEngine_initModel(JNIEnv* env, jobject /* this */, jobject assetManager) {
+Java_com_app_plothole_engine_AiEngine_initModel(
+        JNIEnv *env, jobject /* this */, jobject assetManager) {
     if (g_session) return JNI_TRUE;
 
     AAssetManager* mgr = AAssetManager_fromJava(env, assetManager);
     AAsset* asset = AAssetManager_open(mgr, "PaveNet_Edge_Model.onnx", AASSET_MODE_BUFFER);
-    if (!asset) return JNI_FALSE;
+    if (!asset) {
+        LOGE("Failed to open PaveNet_Edge_Model.onnx from assets");
+        return JNI_FALSE;
+    }
 
     off_t length = AAsset_getLength(asset);
-    std::vector<char> modelData(length);
-    AAsset_read(asset, modelData.data(), length);
+    std::vector<char> modelData(static_cast<size_t>(length));
+    AAsset_read(asset, modelData.data(), static_cast<size_t>(length));
     AAsset_close(asset);
 
     try {
@@ -76,76 +133,88 @@ Java_com_app_plothole_engine_AiEngine_initModel(JNIEnv* env, jobject /* this */,
         sessionOptions.SetIntraOpNumThreads(1);
         sessionOptions.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
 
-        g_session = std::make_unique<Ort::Session>(*g_ortEnv, modelData.data(), length, sessionOptions);
+        g_session = std::make_unique<Ort::Session>(
+                *g_ortEnv, modelData.data(), modelData.size(), sessionOptions);
+
+        const size_t inputCount = g_session->GetInputCount();
+        const size_t outputCount = g_session->GetOutputCount();
+        if (inputCount != 2 || outputCount < 1) {
+            LOGE("Model contract mismatch: expected 2 inputs & >=1 output, got %zu & %zu",
+                 inputCount, outputCount);
+            g_session.reset();
+            return JNI_FALSE;
+        }
 
         Ort::AllocatorWithDefaultOptions allocator;
-        auto input_name_ptr = g_session->GetInputNameAllocated(0, allocator);
+        g_waveformInputName.clear();
+        g_speedInputName.clear();
+
+        for (size_t i = 0; i < inputCount; ++i) {
+            auto name_ptr = g_session->GetInputNameAllocated(i, allocator);
+            std::string name(name_ptr.get());
+            if (name == "waveform") {
+                g_waveformInputName = std::move(name);
+            } else if (name == "speed_kmh") {
+                g_speedInputName = std::move(name);
+            }
+        }
+
+        if (g_waveformInputName.empty() || g_speedInputName.empty()) {
+            LOGE("Missing required ONNX inputs ('waveform', 'speed_kmh')");
+            g_session.reset();
+            return JNI_FALSE;
+        }
+
         auto output_name_ptr = g_session->GetOutputNameAllocated(0, allocator);
-        g_inputName = input_name_ptr.get();
         g_outputName = output_name_ptr.get();
 
         return JNI_TRUE;
     } catch (const Ort::Exception& e) {
-        LOGE("ONNX Exception: %s", e.what());
+        LOGE("ONNX Init Exception: %s", e.what());
         g_session.reset();
         return JNI_FALSE;
     }
 }
 
 extern "C" JNIEXPORT jint JNICALL
-Java_com_app_plothole_engine_AiEngine_predict(JNIEnv* env, jobject /* this */, jfloatArray raw_vibration, jfloat current_speed_kmh) {
-    if (!g_session) return -1;
+Java_com_app_plothole_engine_AiEngine_predict(
+        JNIEnv *env, jobject /* this */, jfloatArray waveform, jfloat current_speed_kmh) {
+    if (!g_session || waveform == nullptr) return -1;
+    if (env->GetArrayLength(waveform) != kWindowSize) return -1;
 
-    // 1. Get the 50 raw Z-axis samples from Kotlin
-    jsize length = env->GetArrayLength(raw_vibration);
-    if (length != 50) return -1;
+    std::array<float, kWindowSize> waveform_data{};
+    env->GetFloatArrayRegion(waveform, 0, kWindowSize, waveform_data.data());
+    if (env->ExceptionCheck()) return -1;
 
-    jfloat* raw_ptr = env->GetFloatArrayElements(raw_vibration, nullptr);
-    std::vector<float> z_data(raw_ptr, raw_ptr + length);
-    env->ReleaseFloatArrayElements(raw_vibration, raw_ptr, JNI_ABORT);
+    std::array<float, kNumClasses> logits{};
+    if (!runInference(waveform_data, current_speed_kmh, logits)) return -1;
 
-    // 2. Feature Extraction + Velocity Normalization (50 km/h reference, 1.0 km/h parity floor)
-    float mean = calculateMean(z_data);
-    float raw_variance = calculateVariance(z_data, mean);
-    float raw_rms = calculateRMS(z_data);
-    float entropy = calculateEntropy(z_data);
-
-    float norm_scalar = 50.0f / std::max(current_speed_kmh, 1.0f);
-    float norm_rms = raw_rms * norm_scalar;
-    float norm_variance = raw_variance * (norm_scalar * norm_scalar);
-
-    // 3. Package the 3 features into the tensor shape [1, 3]
-    std::vector<float> input_values = {norm_rms, norm_variance, entropy};
-    std::vector<int64_t> input_shape = {1, 3};
-
-    Ort::MemoryInfo memory_info = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-    Ort::Value input_tensor = Ort::Value::CreateTensor<float>(
-            memory_info, input_values.data(), input_values.size(), input_shape.data(), input_shape.size());
-
-    const char *input_names[] = {g_inputName.c_str()};
-    const char *output_names[] = {g_outputName.c_str()};
-
-    try {
-        // 4. Execute Inference
-        std::vector<Ort::Value> output_tensors = g_session->Run(
-                Ort::RunOptions{nullptr}, input_names, &input_tensor, 1, output_names, 1);
-
-        // 5. ArgMax Prediction
-        auto *output_arr = output_tensors[0].GetTensorMutableData<float>();
-        int prediction = static_cast<int>(std::distance(output_arr, std::max_element(output_arr,
-                                                                                     output_arr +
-                                                                                     4)));
-
-        return (jint)prediction;
-
-    } catch (const Ort::Exception& e) {
-        LOGE("ONNX Inference Exception: %s", e.what());
-        return -1;
-    }
+    const auto max_it = std::max_element(logits.begin(), logits.end());
+    return static_cast<jint>(std::distance(logits.begin(), max_it));
 }
+
+extern "C" JNIEXPORT jfloatArray JNICALL
+Java_com_app_plothole_engine_AiEngine_predictLogits(
+        JNIEnv *env, jobject /* this */, jfloatArray waveform, jfloat current_speed_kmh) {
+    if (!g_session || waveform == nullptr) return nullptr;
+    if (env->GetArrayLength(waveform) != kWindowSize) return nullptr;
+
+    std::array<float, kWindowSize> waveform_data{};
+    env->GetFloatArrayRegion(waveform, 0, kWindowSize, waveform_data.data());
+    if (env->ExceptionCheck()) return nullptr;
+
+    std::array<float, kNumClasses> logits{};
+    if (!runInference(waveform_data, current_speed_kmh, logits)) return nullptr;
+
+    jfloatArray result = env->NewFloatArray(kNumClasses);
+    if (result == nullptr) return nullptr;
+    env->SetFloatArrayRegion(result, 0, kNumClasses, logits.data());
+    return result;
+}
+
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_app_plothole_engine_AiEngine_getH3Hexagon(JNIEnv *env, jobject /* this */, jdouble lat,
-                                                jdouble lng, jint res) {
+Java_com_app_plothole_engine_AiEngine_getH3Hexagon(
+        JNIEnv *env, jobject /* this */, jdouble lat, jdouble lng, jint res) {
     LatLng ll;
     ll.lat = lat * (M_PI / 180.0);
     ll.lng = lng * (M_PI / 180.0);

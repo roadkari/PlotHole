@@ -6,108 +6,85 @@
 
 ---
 
-## Section A: ML Model & Labeling Contract (Owners: ML + Datasets Chats)
+## Section A: Edge ML Pipeline, Datasets & Inference Contract (`v1.0-cnn`)
 
-### A.1 Labeling & Calibration Basis
+**Status:** FROZEN (`v1.0-cnn`, 2026-12-27) — Supersedes `v0.1-integration` (Quarter-Car KF + `db4`
+DWT + `[1, 3]` MLP).
 
-- **4-Class Target Contract (`ri_class`):** Integer enum standardized across ML, Android, and
-  `plothole.in`:
-    - `0` = Smooth (Green, $RI < 1.5$)
-    - `1` = Moderate (Yellow, $1.5 \le RI < 2.5$)
-    - `2` = Rough (Orange, $2.5 \le RI < 3.5$)
-    - `3` = Severe (Red, $RI \ge 3.5$)
+### A.1 Dataset Audit & Calibration Gates
 
-- **Baseline Windowing & Signal Basis:** 50-sample windows of gravity-aligned vertical (Z-axis)
-  linear acceleration (**0.5 s at 100 Hz** baseline), paired with AEKF-UI suspension filtering and
-  DWT time-frequency feature extraction.
+| Gate                                   | Requirement                                                                                           |        Status         | Verified Resolution                                                                                                                                                                                                                                                                                                                                                                                                                            |
+|:---------------------------------------|:------------------------------------------------------------------------------------------------------|:---------------------:|:-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| **Gate 1 — Units**                     | Verify IMU acceleration (`m/s²` vs `g`) and GPS speed (`m/s` vs `km/h`) across all ingestion sources. |      **CLOSED**       | Standardized strictly on **`m/s²`** (gravity-free linear acceleration) and **`km/h`** end-to-end. Audited `.pkl` trips store gravity-inclusive IMU in `m/s²` and GPS speed in `m/s` (Haversine ratios `0.970–0.996` → multiplied by `3.6` on load). Static MEMS DC bias (e.g., `10.0555 m/s²` on `thessaloniki_19_11_2023.pkl`) is stripped via per-trip mean removal during training; Android uses hardware-fused `TYPE_LINEAR_ACCELERATION`. |
+| **Gate 2 — Obstacle-Detailed HDF5 Hz** | Verify native sampling rate of Obstacle-Detailed `.h5`/`.hdf5`.                                       | **DEFERRED (`v2.0`)** | Not required for `v1.0`. Supervised training uses the `564` human-annotated severity events inside `larisa_07_10_2023.pkl`. Future pothole-vs-bump multi-head classification (`v2.0`) will train on crowdsourced Android `raw_sensor_snapshot` events labeled via `plothole.in`.                                                                                                                                                               |
+| **Gate 3 — Pothole Depth Boundary**    | Map physical cm depth to `ri_class = 2` vs `3`.                                                       | **DEFERRED (`v2.0`)** | Superseded for `v1.0` by Larisa's explicit human severity annotations (`small_severity -> 1`, `middle_severity -> 2`, `high_severity -> 3`).                                                                                                                                                                                                                                                                                                   |
 
-- **Velocity Normalization:** Vertical acceleration scales with forward velocity
-  ($f = \Omega \cdot v$); all training and inference features must be speed-normalized using
-  synchronized GPS ground speed prior to RI binning.
+#### Verified Training & Stress-Test Datasets (`v1.0-cnn`)
 
-- **Training & Calibration Sources:**
-    - *Primary continuous source:* Kaggle Road Quality Dataset (100 Hz IMU linear acceleration +
-      gyro; 5 Hz GPS).
-    - *Ground-truth anomaly & confounder source:* Obstacle-Detailed HDF5 Dataset (163 potholes with
-      cm depth labels; 101 `"OK"`/`"not OK"` speed bumps, so `"OK"` speed bumps are never classified
-      as `ri_class = 3`).
-    - *Excluded:* Bridgestone BS Dataset (proprietary/GDPR/NDA), THU-RSXD RSRD (3D point clouds, no
-      100 Hz smartphone IMU).
+- **Supervised Training & 5-Fold CV (`larisa_07_10_2023.pkl`):** `45.2 min` (`271,177` IMU samples
+  at `~100.0 Hz`, `5.00 Hz` GPS), `564` human-annotated events (`414` small, `123` middle, `27`
+  high; `2` `no_anomaly` mapped to `0`), yielding `9,232` moving windows (`>= 5.0 km/h`):
+  `{0: 7517, 1: 1090, 2: 494, 3: 131}`.
+- **Unlabeled Unseen-City Stress Tests:**
+    - `thessaloniki_01_10_2023.pkl` (`38.2 min`, `5,548` moving windows, slow city crawl) →
+      `v1.0-cnn` predicts `[85.54%, 10.51%, 3.41%, 0.54%]` across classes `0–3`.
+    - `thessaloniki_19_11_2023.pkl` (`42.1 min`, `6,412` moving windows, rougher urban road up to
+      `19.82 m/s²` peak) → `v1.0-cnn` predicts `[64.91%, 20.82%, 9.37%, 4.90%]` across classes
+      `0–3`.
+- **Label Policy (`choice1_strict_severity`):** All anomaly types (`depression`, `manhole`, `crack`,
+  `bump`) retain their human severity tier (`0=Smooth`, `1=Moderate`, `2=Rough`, `3=Severe`). Speed
+  bumps are a documented `v1.0` confounder (`5.99%` OOF Red rate); dedicated anomaly-type separation
+  is scheduled for `v2.0`.
 
-- **Mandatory Calibration Gates (Pre-ONNX v1.0 Freeze):**
-    1. Confirm whether illustrative `1.5 / 2.5 / 3.5` RI cutoffs operate in $\text{m/s}^2$ or $g$.
-    2. Verify native sampling Hz of `accelerometer.xyz` HDF5 streams.
-    3. Lock the exact pothole-depth cm boundary separating `ri_class = 2` vs. `3`.
+---
 
-### A.2 ONNX Runtime Interface *(Owner: ML Chat)*
+### A.2 Edge Signal Processing & ONNX Runtime Contract
 
-- **Model Artifact:** `PaveNet_Edge_Model.onnx` (`5 KB`, currently `v0.1` packaged in Android
-  `src/main/assets/`; discard any `0 KB` `.onnx.data` sidecar).
+All legacy manual DSP stages (Quarter-Car Kalman Filter, `db4` DWT, `50 / v` velocity division, and
+external `StandardScaler`) are **removed** in `v1.0-cnn`.
 
-- **Model Format & Opset:** ONNX **opset 18** (CPU Execution Provider, `IntraOpNumThreads = 1`,
-  `ORT_ENABLE_ALL`).
+#### 1. On-Device Signal Preparation (Android)
 
-- **Expected Sampling Rate & Windowing:**
-    - **Sampling Rate:** `100 Hz` *(CRITICAL: Android `Sensor.TYPE_LINEAR_ACCELERATION` polling must
-      match training frequency).*
-    - **Window Size (`N`):** `50` samples (`0.5 s` at 100 Hz), Z-axis only (v1).
-    - **Stride / Overlap:** `25` samples (`50%` overlap -> `~250 ms` / `4.0 Hz` inference cadence,
-      matching the `271,167` samples -> `10,845` training windows ratio).
+- **Resampling:** Uniform monotonic `100.0 Hz` (`dt = 0.01 s`, `10 ms` grid).
+- **Windowing:** `50`-sample (`0.50 s`) sliding window with `25`-sample (`50%`) stride (`4.0 Hz`
+  inference cadence).
+- **Stationary Red-Light Guard:** Pause inference when `speed_kmh < 5.0f`.
+- **Orientation-Independent Vertical Projection (Approved):**
+    - Compute gravity-projected vertical linear acceleration:
+      $$a_{\text{vertical}} = \vec{a}_{\text{linear}} \cdot \frac{\vec{g}}{\|\vec{g}\|}$$
+      using `Sensor.TYPE_LINEAR_ACCELERATION` and `Sensor.TYPE_GRAVITY` (preserving upward-positive
+      sign convention in `m/s²`).
+    - Compute Supabase summary fields `z_mean` and `z_variance` from the projected `a_vertical`
+      50-sample window (never raw device `event.values[2]` when mounted upright/tilted).
+    - Continue logging raw 3-axis `{x, y, z}` in `raw_sensor_snapshot` (device-frame; optionally
+      include mean unit gravity `[gx, gy, gz]` per event for `v2.0`).
 
-- **Input Tensor:**
-    - **Binding:** Input index `0` (`kinematic_features`) — resolved dynamically via
-      `GetInputNameAllocated(0, allocator)` and cached once inside `initModel()`.
-    - **Shape & Dtype:** `[1, 3]`, `Float32` (`ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT`, enum `1`).
-    - **Strict Feature Order:** `[norm_rms, norm_variance, entropy]`.
-    - **Required Pre-Tensor Pipeline (C++ / Edge):**
+#### 2. Frozen ONNX Artifact & Tensor Interface
 
-        1. **Gravity Removal:** Gravity-free Z-axis acceleration (`Sensor.TYPE_LINEAR_ACCELERATION`,
-           or strip static $\pm 9.81\text{ m/s}^2$ if $\left|\bar{z}\right| > 8.0$).
+- **File:** `PaveNet_Edge_Model.onnx` (`43.83 KB`, ONNX Opset `18`, single self-contained file — no
+  `.onnx.data` sidecar).
+- **Architecture:** `PaveNet1DCNN` (`5,884` trainable parameters; 3× `Conv1d` + `BatchNorm1d` +
+  `ReLU` + global `AvgPool`/`MaxPool` + speed fusion MLP head).
+- **Embedded Normalization (Zero-Drift Guarantee):** Input standardization is baked inside the ONNX
+  graph (`wf_mean = 0.0001170578`, `wf_scale = 0.38176808`, `speed_mean = 44.570038`,
+  `speed_scale = 24.394081`). Android **must** pass raw physical values with zero pre-scaling.
 
-        2. **Filtering & Decomposition (Target v1.0 — On Hold):** Apply discretized AEKF-UI
-           suspension filtering (`dt = 0.01 s`) followed by `db4` Discrete Wavelet Transform (DWT)on
-           the 50-sample Z-axis window.
+| Direction    | Tensor Name       | Shape (Mobile) | Shape (ONNX Graph)    | Dtype     | Units / Semantics                                           |
+|:-------------|:------------------|:---------------|:----------------------|:----------|:------------------------------------------------------------|
+| **Input 0**  | `waveform`        | `[1, 1, 50]`   | `[batch_size, 1, 50]` | `Float32` | Gravity-free vertical acceleration (`a_vertical`) in `m/s²` |
+| **Input 1**  | `speed_kmh`       | `[1, 1]`       | `[batch_size, 1]`     | `Float32` | Vehicle speed at window end in `km/h`                       |
+| **Output 0** | `ri_class_scores` | `[1, 4]`       | `[batch_size, 4]`     | `Float32` | Raw unnormalized logits (`argmax` → `0, 1, 2, 3`)           |
 
-        3. **Velocity Normalization (`current_speed_kmh` — Implemented):** `current_speed_kmh` is
-           **not** a 4th tensor input; it scales feature values to the `50 km/h` reference speed
-           prior to packing `[norm_rms, norm_variance, entropy]`:
-            - `norm_scalar = 50.0f / std::max(current_speed_kmh, 1.0f)` (algebraically identical to
-              `v_ref_ms / (max(speed_kmh, 1.0) * 1000 / 3600)`).
-            - `norm_rms = rms_val * norm_scalar`
-            - `norm_variance = variance_val * (norm_scalar * norm_scalar)`
-            - `entropy` is unmodified (scale-invariant under positive multiplicative scaling).
-            - **Ingestion Guard (Android Service Layer — Implemented):** C++ retains the `1.0f`floor
-              for training parity, while `TelemetrySignalProcessor` pauses inference and Room writes
-              when `speed_kmh < 5.0f` so stopped idle vibration is never amplified up to`2,500×`
-              into false `ri_class = 3` events.
+---
 
-        4. **Feature Definitions (on filtered, speed-normalized window $x_0 \dots x_{49}$):**
-            - $\text{norm\_rms} = \sqrt{\frac{1}{50}\sum_{i=0}^{49} x_i^2}$
-            - $\text{norm\_variance} = \frac{1}{50}\sum_{i=0}^{49} (x_i - \bar{x})^2$
-           - $\text{entropy} = -\sum_{i=0}^{49} p_i \ln (p_i)$,
-             where $p_i = \frac{x_i^2}{\sum_{j=0}^{49} x_j^2}$ (`0.0f` if total energy is `0.0f`;
-             skip terms with $p_i \le 0$).
+### A.3 Golden Parity Acceptance Contract
 
-    - **C++ DSP Freeze Status (`native-lib.cpp`):** `50 km/h` velocity scaling and cached
-      tensor-name binding are live on Android. Porting AEKF-UI and `db4` DWT is **intentionally
-      frozen** on `v0.1` after ML parity verification revealed a continuous-time `A` matrix bug
-      (missing `dt = 0.01` discretization) in the legacy Colab notebook. Android will implement the
-      final C++ DSP pipeline once ML delivers reproducible `v1.0` `PaveNet_Edge_Model.onnx` plus 5
-      validated golden parity vectors. Keep Supabase `z_mean` / `z_variance` (Section B.2) as raw
-      unnormalized window stats even after `v1.0` lands.
-
-- **Output Tensor:**
-    - **Binding:** Output index `0` (`ri_class_scores`) — resolved dynamically via
-      `GetOutputNameAllocated(0, allocator)` and cached once inside `initModel()`.
-    - **Shape & Dtype:** `[1, 4]`, `Float32` (ONNX enum `1`) — **raw unnormalized logits** (no
-      embedded `Softmax` or `ArgMax` node).
-    - **Post-Processing (`ri_class` Mapping):** Consumers must read 4 `float` logits (never cast to
-      `int64_t*`) and compute `ri_class = argmax(logits[0..3])` (e.g., `std::max_element` in C++),
-      mapping `0` = Smooth, `1` = Moderate, `2` = Rough, `3` = Severe. Return `-1` on
-      session/length/runtime error (dropped before Room insert and upload per Section B.2).
-
-- **Verified Edge Latency (Android `arm64-v8a`, `n=200` post-warmup):** `0.13 ms` (`130 µs`) ONNX
-  `session.Run`; `0.21 ms` (`210 µs`) end-to-end C++/JNI `predict()`.
+- **Artifact:** `artifacts/v1.0-cnn/golden_parity_vectors.json` (`5` real Larisa waveforms:
+  `class_0`, `class_1`, `class_2`, `class_3`, and `low_speed_edge_case` at `13.1862 km/h`).
+- **Android JNI / ORT Test Requirement:** For all `5` vectors, pass `waveform_z_50` (`[1, 1, 50]`)
+  and `speed_kmh` (`[1, 1]`) directly into `PaveNet_Edge_Model.onnx` and assert:
+    1. `|actual_logit[i] - expected_logit[i]| < 1e-4` for all `i ∈ {0, 1, 2, 3}`.
+    2. `argmax(actual_logits) == expected_ri_class` (exact match on all 5 vectors).
 
 ---
 
