@@ -11,4 +11,6 @@ object AiEngine {
     external fun predict(waveform: FloatArray, speedKmh: Float): Int
     external fun predictLogits(waveform: FloatArray, speedKmh: Float): FloatArray?
     external fun getH3Hexagon(lat: Double, lng: Double, res: Int): String
+    external fun getH3GridDisk(hexId: String, k: Int): Array<String>
+    external fun getH3CellCenter(hexId: String): DoubleArray?
 }
