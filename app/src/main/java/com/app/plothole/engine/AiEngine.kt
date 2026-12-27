@@ -8,6 +8,7 @@ object AiEngine {
     }
 
     external fun initModel(assetManager: AssetManager): Boolean
-    external fun predict(features: FloatArray, speedKmh: Float): Int
+    external fun predict(waveform: FloatArray, speedKmh: Float): Int
+    external fun predictLogits(waveform: FloatArray, speedKmh: Float): FloatArray?
     external fun getH3Hexagon(lat: Double, lng: Double, res: Int): String
 }
