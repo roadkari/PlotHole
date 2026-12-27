@@ -229,3 +229,84 @@ Java_com_app_plothole_engine_AiEngine_getH3Hexagon(
 
     return env->NewStringUTF(hexStr);
 }
+
+extern "C" JNIEXPORT jobjectArray JNICALL
+Java_com_app_plothole_engine_AiEngine_getH3GridDisk(
+        JNIEnv *env, jobject /* this */, jstring hex_id, jint k) {
+    jclass stringClass = env->FindClass("java/lang/String");
+    if (stringClass == nullptr) return nullptr;
+
+    if (hex_id == nullptr || k < 0 || k > 5) {
+        return env->NewObjectArray(0, stringClass, nullptr);
+    }
+
+    const char *hexStr = env->GetStringUTFChars(hex_id, nullptr);
+    if (hexStr == nullptr) {
+        return env->NewObjectArray(0, stringClass, nullptr);
+    }
+
+    H3Index origin = 0;
+    H3Error parseErr = stringToH3(hexStr, &origin);
+    env->ReleaseStringUTFChars(hex_id, hexStr);
+    if (parseErr != E_SUCCESS || origin == 0) {
+        return env->NewObjectArray(0, stringClass, nullptr);
+    }
+
+    int64_t maxCells = 0;
+    if (maxGridDiskSize(static_cast<int>(k), &maxCells) != E_SUCCESS || maxCells <= 0) {
+        return env->NewObjectArray(0, stringClass, nullptr);
+    }
+
+    std::vector<H3Index> disk(static_cast<size_t>(maxCells), 0);
+    if (gridDisk(origin, static_cast<int>(k), disk.data()) != E_SUCCESS) {
+        return env->NewObjectArray(0, stringClass, nullptr);
+    }
+
+    std::vector<std::string> validHexes;
+    validHexes.reserve(disk.size());
+    char buf[17];
+    for (H3Index cell: disk) {
+        if (cell == 0) continue;
+        if (h3ToString(cell, buf, sizeof(buf)) == E_SUCCESS) {
+            validHexes.emplace_back(buf);
+        }
+    }
+
+    jobjectArray result = env->NewObjectArray(
+            static_cast<jsize>(validHexes.size()), stringClass, nullptr);
+    if (result == nullptr) return nullptr;
+
+    for (jsize i = 0; i < static_cast<jsize>(validHexes.size()); ++i) {
+        jstring s = env->NewStringUTF(validHexes[static_cast<size_t>(i)].c_str());
+        env->SetObjectArrayElement(result, i, s);
+        env->DeleteLocalRef(s);
+    }
+    return result;
+}
+
+extern "C" JNIEXPORT jdoubleArray JNICALL
+Java_com_app_plothole_engine_AiEngine_getH3CellCenter(
+        JNIEnv *env, jobject /* this */, jstring hex_id) {
+    if (hex_id == nullptr) return nullptr;
+
+    const char *hexStr = env->GetStringUTFChars(hex_id, nullptr);
+    if (hexStr == nullptr) return nullptr;
+
+    H3Index cell = 0;
+    H3Error parseErr = stringToH3(hexStr, &cell);
+    env->ReleaseStringUTFChars(hex_id, hexStr);
+    if (parseErr != E_SUCCESS || cell == 0) return nullptr;
+
+    LatLng ll{};
+    if (cellToLatLng(cell, &ll) != E_SUCCESS) return nullptr;
+
+    double coords[2] = {
+            ll.lat * (180.0 / M_PI),
+            ll.lng * (180.0 / M_PI)
+    };
+
+    jdoubleArray result = env->NewDoubleArray(2);
+    if (result == nullptr) return nullptr;
+    env->SetDoubleArrayRegion(result, 0, 2, coords);
+    return result;
+}
